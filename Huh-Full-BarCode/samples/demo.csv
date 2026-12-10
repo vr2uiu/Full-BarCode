@@ -1,0 +1,20 @@
+﻿value,caption
+huh*FL901,產品標籤 A-01
+huh*FL902,產品標籤 A-02
+huh*FL903,產品標籤 A-03
+huh*FL904,產品標籤 A-04
+huh*FL905,產品標籤 A-05
+https://example.com/product/12345,商品頁面連結
+https://example.com/coupon/SUMMER2024,夏日優惠券
+"含,逗號的品名",引號欄位示範
+測試中文內容,中文標籤
+QR 碼測試 😀,Emoji 標籤
+SKU-2024-0001,庫存編號 1
+SKU-2024-0002,庫存編號 2
+WIFI:T:WPA;S:MyNetwork;P:my-password;H:false;,Wi-Fi 連線設定
+"BEGIN:VCARD
+VERSION:3.0
+N:王小明
+TEL:+886912345678
+EMAIL:ming@example.com
+END:VCARD",電子名片（引號多行欄位示範）

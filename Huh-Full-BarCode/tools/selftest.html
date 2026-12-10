@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<title>Huhtamaki HK (WMS-Barcode) — 自我測試</title>
+<style>
+  body { font: 13px/1.5 Consolas, monospace; background: #fff; color: #111; margin: 0; padding: 14px 18px; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  #summary { font: 700 22px/1.4 Consolas, monospace; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
+  #summary.ok { background: #e7f7ee; color: #067647; border: 2px solid #067647; }
+  #summary.bad { background: #fdecea; color: #b42318; border: 2px solid #b42318; }
+  #failures { color: #b42318; font-weight: 700; margin-bottom: 10px; white-space: pre-wrap; }
+  #results { white-space: pre-wrap; column-count: 2; column-gap: 26px; font-size: 11px; line-height: 1.4; }
+  .fail { color: #b42318; font-weight: 700; }
+  canvas { border: 1px solid #ddd; margin: 6px 6px 0 0; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>Huhtamaki HK (WMS-Barcode) — 瀏覽器自我測試（UPC-A / UPC-E / Data Matrix / PDF417 / Canvas 算繪 / SVG / ZIP / 解析）</h1>
+<div id="summary">running…</div>
+<div id="failures"></div>
+<pre id="results"></pre>
+<div id="canvases"></div>
+
+<script src="../assets/js/vendor/qrcode-generator.js"></script>
+<script src="../assets/js/parse.js"></script>
+<script src="../assets/js/zip.js"></script>
+<script src="../assets/js/qrkit.js"></script>
+<script src="../assets/js/barcode1d.js"></script>
+<script src="../assets/js/datamatrix.js"></script>
+<script src="../assets/js/pdf417.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var lines = [];
+  var pass = 0, fail = 0;
+
+  function ok(name, condition, detail) {
+    if (condition) { pass++; lines.push('[PASS] ' + name); }
+    else { fail++; lines.push('[FAIL] ' + name + (detail ? '  → ' + detail : '')); }
+  }
+
+  function report() {
+    var failLines = lines.filter(function (l) { return l.indexOf('[FAIL]') === 0; });
+    var summary = document.getElementById('summary');
+    summary.className = fail === 0 ? 'ok' : 'bad';
+    summary.textContent = (fail === 0 ? '全部通過：' : '有失敗：') + pass + ' 項通過 / ' + fail + ' 項失敗';
+    document.getElementById('failures').textContent = failLines.join('\n');
+    document.title = fail === 0 ? 'SELFTEST-OK' : 'SELFTEST-FAIL';
+    document.getElementById('results').textContent = lines.join('\n');
+  }
+
+  function eq(name, actual, expected) {
+    var a = JSON.stringify(actual), e = JSON.stringify(expected);
+    ok(name, a === e, 'got ' + a + ' want ' + e);
+  }
+
+  function section(title) { lines.push(''); lines.push('== ' + title + ' =='); }
+
+  /** 固定種子的亂數（與 app.js 的 mulberry32 同一個演算法），用來產生可重現的測資。 */
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** 該運算式是否丟出符合樣式的錯誤訊息。 */
+  function throwsWith(fn, re) {
+    try { fn(); } catch (e) { return re.test(String(e && e.message)); }
+    return false;
+  }
+
+  /** 矩陣（0/1 二維陣列）的合法性統計。 */
+  function matrixStats(matrix) {
+    var bad = 0, dark = 0, rectangular = true;
+    var width = matrix.length ? matrix[0].length : 0;
+    for (var r = 0; r < matrix.length; r++) {
+      if (matrix[r].length !== width) rectangular = false;
+      for (var c = 0; c < matrix[r].length; c++) {
+        var v = matrix[r][c];
+        if (v !== 0 && v !== 1) bad++;
+        if (v === 1) dark++;
+      }
+    }
+    return { bad: bad, dark: dark, rectangular: rectangular, width: width };
+  }
+
+  /** 在 canvas 上數深色像素（只用來確認「真的有畫出東西」）。 */
+  function darkPixelCount(canvas) {
+    var img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    var n = 0;
+    for (var i = 0; i < img.length; i += 4) {
+      if (img[i] < 128 && img[i + 1] < 128 && img[i + 2] < 128) n++;
+    }
+    return n;
+  }
+
+  /* ---------------- parse.js ---------------- */
+  section('parse.js');
+
+  eq('parseInput：Tab 分隔為顯示文字',
+     QRTools.parseInput('huh*FL901\t產品 A\nhuh*FL902'),
+     [{ value: 'huh*FL901', caption: '產品 A' }, { value: 'huh*FL902', caption: '' }]);
+
+  eq('parseInput：略過空行與空內容，並去除前後空白',
+     QRTools.parseInput('  A  \n\n   \n\t只 有 註 解\tB\nC'),
+     [{ value: 'A', caption: '' }, { value: 'C', caption: '' }]);
+
+  eq('parseInput：上限筆數', QRTools.parseInput('1\n2\n3\n4\n5', 3).length, 3);
+  eq('parseInput：CRLF', QRTools.parseInput('a\r\nb\r\n').length, 2);
+
+  eq('parseDelimited：引號內的逗號',
+     QRTools.parseDelimited('a,"b,c",d\n1,2,3', ','),
+     [['a', 'b,c', 'd'], ['1', '2', '3']]);
+
+  eq('parseDelimited：雙引號跳脫',
+     QRTools.parseDelimited('"說 ""你好""",x', ','),
+     [['說 "你好"', 'x']]);
+
+  eq('parseDelimited：引號內的換行',
+     QRTools.parseDelimited('"第一行\n第二行",x', ','),
+     [['第一行\n第二行', 'x']]);
+
+  eq('parseDelimited：略過空白列', QRTools.parseDelimited('a\n\n\nb', ','), [['a'], ['b']]);
+
+  // 迴歸：欄位中段的引號若被當成「進入引號欄位」，會把後面的逗號一起吞掉。
+  // 這是「格式錯誤的 CSV」：結束引號之後又出現引號。此時原則是絕不吞掉分隔符號，
+  // 因此第二個引號視為普通字元，欄位在逗號處正確切開。
+  // （合法的 Excel 輸出會把內部引號寫成兩個，這種情況由上面的跳脫測試涵蓋。）
+  eq('parseDelimited：欄位中段引號不吞掉分隔符號',
+     QRTools.parseDelimited('abc"def,ghi', ','), [['abc"def', 'ghi']]);
+  eq('parseDelimited：格式錯誤的引號不會讓整列錯位',
+     QRTools.parseDelimited('x,"a"b,c",z', ','), [['x', 'ab', 'c"', 'z']]);
+
+  // 迴歸：空字串曾經被當成 0（Number('') === 0）而回傳 0 而非 fallback
+  eq('clampNumber：空字串回傳 fallback', QRTools.clampNumber('', 1, 10, 5), 5);
+  eq('clampNumber：空白字串回傳 fallback', QRTools.clampNumber('   ', 1, 10, 5), 5);
+  eq('clampNumber：null 回傳 fallback', QRTools.clampNumber(null, 1, 10, 5), 5);
+  eq('clampNumber：非數字回傳 fallback', QRTools.clampNumber('abc', 1, 10, 5), 5);
+  eq('clampNumber：超上限被夾住', QRTools.clampNumber('50', 1, 10, 5), 10);
+  eq('clampNumber：低於下限被夾住', QRTools.clampNumber('-3', 1, 10, 5), 1);
+  eq('clampNumber：合法值原樣通過', QRTools.clampNumber('7', 1, 10, 5), 7);
+
+  eq('detectDelimiter：Tab', QRTools.detectDelimiter('a\tb\tc\n1\t2\t3'), '\t');
+  eq('detectDelimiter：逗號', QRTools.detectDelimiter('a,b,c\n1,2,3'), ',');
+  eq('detectDelimiter：分號', QRTools.detectDelimiter('a;b;c\n1;2;3'), ';');
+  eq('detectDelimiter：單欄', QRTools.detectDelimiter('abc\ndef'), ',');
+
+  eq('guessHeader：英文標題', QRTools.guessHeader([['value', 'caption'], ['a', 'b']]), true);
+  eq('guessHeader：中文複合標題', QRTools.guessHeader([['條碼內容', '顯示文字'], ['a', 'b']]), true);
+  eq('guessHeader：中文標題（單欄）', QRTools.guessHeader([['編號'], ['a']]), true);
+  eq('guessHeader：非標題', QRTools.guessHeader([['huh*FL901', 'A'], ['a', 'b']]), false);
+  eq('guessHeader：網址不誤判', QRTools.guessHeader([['https://example.com/x'], ['a']]), false);
+  eq('guessHeader：短數值不誤判', QRTools.guessHeader([['12345'], ['a']]), false);
+
+  // 迴歸：舊版用 some()（任一欄像標題就算），會把第一筆資料誤判成標題而靜默丟掉。
+  // 現在必須每一欄都像標題才成立。
+  eq('guessHeader：資料列含「名稱」不被誤判為標題',
+     QRTools.guessHeader([['產品名稱A', 'B-01'], ['c', 'd']]), false);
+  eq('guessHeader：資料列含「編號」不被誤判為標題',
+     QRTools.guessHeader([['編號001'], ['x']]), false);
+  eq('guessHeader：兩欄都是標題關鍵詞', QRTools.guessHeader([['名稱', '說明'], ['a', 'b']]), true);
+  eq('guessHeader：混合欄位（一欄非標題）不成立',
+     QRTools.guessHeader([['value', 'B-01'], ['a', 'b']]), false);
+
+  eq('sanitizeFileName：移除不合法字元',
+     QRTools.sanitizeFileName('a/b\\c:d*e?f"g<h>i|j'), 'a_b_c_d_e_f_g_h_i_j');
+  eq('sanitizeFileName：移除結尾句點與空白',
+     QRTools.sanitizeFileName('name. . '), 'name');
+  eq('sanitizeFileName：空字串有預設值', QRTools.sanitizeFileName('   '), 'qrcode');
+  ok('sanitizeFileName：過長會截斷', QRTools.sanitizeFileName('x'.repeat(200)).length <= 48);
+
+  eq('buildSequence：補零與遞增',
+     QRTools.buildSequence({ prefix: 'FL', start: 8, count: 3, step: 2, pad: 3, suffix: '-A' }),
+     ['FL008-A', 'FL010-A', 'FL012-A']);
+
+  eq('buildSequence：不補零', QRTools.buildSequence({ prefix: '', start: 1, count: 2, step: 1, pad: 0 }),
+     ['1', '2']);
+
+  // UTF-8 BOM
+  var bom = new Uint8Array([0xEF, 0xBB, 0xBF, 0x41, 0x42]);
+  eq('decodeBuffer：UTF-8 BOM', QRTools.decodeBuffer(bom), 'AB');
+
+  // UTF-16LE BOM：'AB' → FF FE 41 00 42 00
+  var u16 = new Uint8Array([0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00]);
+  eq('decodeBuffer：UTF-16LE BOM', QRTools.decodeBuffer(u16), 'AB');
+
+  // 無效 UTF-8 應退回其他編碼而不是拋錯（Big5 的「測試」= B4 FA B8 D5）
+  var big5 = new Uint8Array([0xB4, 0xFA, 0xB8, 0xD5]);
+  var legacyText = QRTools.decodeBuffer(big5);
+  eq('decodeBuffer：Big5 非 UTF-8 位元組', legacyText, '測試');
+
+  /* ---------------- qrkit.js ---------------- */
+  section('qrkit.js');
+
+  var qrShort = QRKit.build('huh*FL901', 'M');
+  eq('build：版本 1', qrShort.version, 1);
+  eq('build：模組數 21', qrShort.moduleCount, 21);
+
+  var qrLong = QRKit.build('A'.repeat(200), 'M');
+  ok('build：長資料自動提升版本', qrLong.version > 5, 'version=' + qrLong.version);
+
+  var qrChinese = QRKit.build('測試中文內容', 'M');
+  ok('build：中文可編碼', qrChinese.version >= 1);
+
+  var threw = false;
+  try { QRKit.build('A'.repeat(5000), 'H'); } catch (e) { threw = true; }
+  ok('build：超出容量時拋出錯誤', threw);
+
+  eq('minViableSize：21 模組 → 29px', QRKit.minViableSize(21), 29);
+
+  var layout = QRKit.computeLayout(21, {
+    width: 290, height: 290, marginMode: 'modules', marginModules: 4, showText: false
+  }, 1);
+  eq('computeLayout：總高等於高度（無文字）', layout.totalHeight, 290);
+  ok('computeLayout：靜區約 4 模組寬',
+     Math.abs(layout.ex[0] - 40) <= 1 && Math.abs(290 - layout.ex[21] - 40) <= 1,
+     'left=' + layout.ex[0] + ' right=' + (290 - layout.ex[21]));
+  ok('computeLayout：模組邊界遞增',
+     layout.ex.every(function (v, i) { return i === 0 || v >= layout.ex[i - 1]; }));
+
+  var layoutText = QRKit.computeLayout(21, {
+    width: 300, height: 300, marginMode: 'modules', marginModules: 4,
+    showText: true, caption: 'huh*FL901'
+  }, 1);
+  ok('computeLayout：顯示文字會增加高度', layoutText.totalHeight > 300);
+  eq('computeLayout：高度 = 代碼高 + 文字帶', layoutText.totalHeight, 300 + layoutText.bandHeight);
+
+  var layoutPx = QRKit.computeLayout(21, {
+    width: 300, height: 300, marginMode: 'px', marginPx: 30, showText: false
+  }, 1);
+  eq('computeLayout：自訂邊距 30px', layoutPx.ex[0], 30);
+
+  // --- Canvas 實際算繪 ---
+  var canvas = document.createElement('canvas');
+  var drawOpts = {
+    width: 290, height: 290, marginMode: 'modules', marginModules: 4,
+    showText: false, fg: '#000000', bg: '#ffffff'
+  };
+  var drawn = QRKit.drawToCanvas(canvas, qrShort.qr, drawOpts, 1);
+  eq('drawToCanvas：canvas 寬度 = 輸出寬度', canvas.width, 290);
+  eq('drawToCanvas：canvas 高度 = 輸出高度', canvas.height, 290);
+  document.getElementById('canvases').appendChild(canvas);
+
+  var ctx = canvas.getContext('2d');
+  var image = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+
+  function pixelAt(x, y) {
+    var i = (y * canvas.width + x) * 4;
+    return { r: image[i], g: image[i + 1], b: image[i + 2], a: image[i + 3] };
+  }
+  function isDarkPixel(x, y) {
+    var p = pixelAt(x, y);
+    return p.r < 128 && p.g < 128 && p.b < 128 && p.a === 255;
+  }
+  function centerOf(index) {
+    return Math.floor((drawn.ex[index] + drawn.ex[index + 1]) / 2);
+  }
+
+  eq('算繪：靜區為白色', isDarkPixel(2, 2), false);
+  eq('算繪：角落定位圖案為深色', isDarkPixel(centerOf(0), centerOf(0)), true);
+  eq('算繪：定位圖案內圈為白色', isDarkPixel(centerOf(1), centerOf(1)), false);
+  eq('算繪：定位圖案核心為深色', isDarkPixel(centerOf(3), centerOf(3)), true);
+
+  // 抽樣 60 個模組，逐一比對畫素與模組矩陣
+  var mismatches = 0;
+  for (var s = 0; s < 60; s++) {
+    var row = (s * 7) % 21;
+    var col = (s * 13 + 3) % 21;
+    var expectDark = qrShort.qr.isDark(row, col);
+    var actualDark = isDarkPixel(centerOf(col), centerOf(row));
+    if (expectDark !== actualDark) mismatches++;
+  }
+  eq('算繪：60 個抽樣模組與矩陣一致', mismatches, 0);
+
+  // --- 帶文字的算繪 ---
+  var canvasText = document.createElement('canvas');
+  var textOpts = {
+    width: 300, height: 300, marginMode: 'modules', marginModules: 4,
+    showText: true, caption: 'huh*FL901', fg: '#000000', bg: '#ffffff'
+  };
+  QRKit.drawToCanvas(canvasText, qrShort.qr, textOpts, 1);
+  eq('算繪（含文字）：高度增加', canvasText.height > 300, true);
+
+  var textCtx = canvasText.getContext('2d');
+  var bandData = textCtx.getImageData(0, 300, canvasText.width, canvasText.height - 300).data;
+  var darkPixelsInBand = 0;
+  for (var i = 0; i < bandData.length; i += 4) {
+    if (bandData[i] < 128) darkPixelsInBand++;
+  }
+  ok('算繪（含文字）：文字帶有內容', darkPixelsInBand > 20, 'dark=' + darkPixelsInBand);
+
+  // 縮放算繪（預覽用）
+  var canvasScaled = document.createElement('canvas');
+  QRKit.drawToCanvas(canvasScaled, qrShort.qr, drawOpts, 0.5);
+  eq('算繪（0.5 倍）：寬度 145', canvasScaled.width, 145);
+  ok('算繪（0.5 倍）：不透明', canvasScaled.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255);
+
+  // --- SVG ---
+  var svg = QRKit.buildSvg(qrShort.qr, drawOpts);
+  ok('buildSvg：包含 svg 標籤', svg.indexOf('<svg') === 0);
+  ok('buildSvg：尺寸正確', svg.indexOf('width="290" height="290"') !== -1);
+  ok('buildSvg：包含路徑資料', /<path[^>]+d="M/.test(svg));
+  ok('buildSvg：深色模組數量正確',
+     (svg.match(/M/g) || []).length === (function () {
+       var n = 0;
+       for (var r = 0; r < 21; r++) for (var c = 0; c < 21; c++) if (qrShort.qr.isDark(r, c)) n++;
+       return n;
+     })());
+
+  var svgText = QRKit.buildSvg(qrShort.qr, textOpts);
+  ok('buildSvg（含文字）：包含 text 元素', svgText.indexOf('<text') !== -1);
+  ok('buildSvg（含文字）：特殊字元已跳脫',
+     QRKit.buildSvg(qrShort.qr, Object.assign({}, textOpts, { caption: '<&">' })).indexOf('&lt;&amp;&quot;&gt;') !== -1);
+
+  /* ---------------- barcode1d.js ---------------- */
+  section('barcode1d.js — EAN-13');
+
+  eq('EAN-13：12 位自動補檢查碼（590123412345 → 7）',
+     Barcode1D.encodeEAN13('590123412345').text, '5901234123457');
+  eq('EAN-13：12 位自動補檢查碼（400638133393 → 1）',
+     Barcode1D.encodeEAN13('400638133393').text, '4006381333931');
+  eq('EAN-13：13 位且檢查碼正確時原樣通過',
+     Barcode1D.encodeEAN13('4006381333931').text, '4006381333931');
+  eq('EAN-13：檢查碼函式（前導 0）', Barcode1D.ean13CheckDigit('000000000000'), 0);
+  eq('EAN-13：檢查碼函式（全 9）', Barcode1D.ean13CheckDigit('999999999999'), 4);
+
+  var ean = Barcode1D.encodeEAN13('5901234123457');
+  eq('EAN-13：模組數為 95', ean.modules, 95);
+  eq('EAN-13：bits 長度 95', ean.bits.length, 95);
+  eq('EAN-13：起始防護列 101', ean.bits.slice(0, 3), '101');
+  eq('EAN-13：中央防護列 01010', ean.bits.slice(45, 50), '01010');
+  eq('EAN-13：結束防護列 101', ean.bits.slice(92, 95), '101');
+  eq('EAN-13：首位數決定左側奇偶結構（5 → LGGLLG）',
+     Barcode1D.EAN13_STRUCTURE[5], 'LGGLLG');
+  eq('EAN-13：首位 0 的左側全部使用 L 編碼',
+     Barcode1D.encodeEAN13('0000000000000').bits.slice(3, 10), Barcode1D.EAN_L[0]);
+
+  var eanThrew = false;
+  try { Barcode1D.encodeEAN13('5901234123458'); } catch (e) { eanThrew = /檢查碼/.test(e.message); }
+  ok('EAN-13：檢查碼錯誤時明確拒絕', eanThrew);
+
+  var eanLen = false;
+  try { Barcode1D.encodeEAN13('12345678901'); } catch (e) { eanLen = /12 或 13 位/.test(e.message); }
+  ok('EAN-13：長度錯誤時明確拒絕', eanLen);
+
+  var eanAlpha = false;
+  try { Barcode1D.encodeEAN13('ABC123456789'); } catch (e) { eanAlpha = /只能使用數字/.test(e.message); }
+  ok('EAN-13：非數字時明確拒絕', eanAlpha);
+
+  section('barcode1d.js — Code 128');
+
+  var c128 = Barcode1D.encodeCode128('ABC-1234');
+  eq('Code 128：長度符合 11n + 13', (c128.bits.length - 13) % 11, 0);
+  ok('Code 128：以條開始', c128.bits[0] === '1');
+  eq('Code 128：結束符號為標準樣式',
+     c128.bits.slice(c128.bits.length - 13), '1100011101011');
+  eq('Code 128：文字原樣保留', c128.text, 'ABC-1234');
+
+  var c128digits = Barcode1D.encodeCode128('1234567890');
+  ok('Code 128：純數字且長度為偶數時較短（使用 Code C）',
+     c128digits.bits.length < Barcode1D.encodeCode128('ABCDEFGHIJ').bits.length,
+     c128digits.bits.length + ' vs ' + Barcode1D.encodeCode128('ABCDEFGHIJ').bits.length);
+
+  // 每個符號都必須是 6 段、寬度 1-4、總和 11
+  (function () {
+    var bits = Barcode1D.encodeCode128('Test 123456789 end').bits;
+    var symbols = (bits.length - 13) / 11;
+    var okRuns = true;
+    for (var s = 0; s < symbols; s++) {
+      var chunk = bits.substr(s * 11, 11);
+      var runs = [];
+      var cur = chunk[0], n = 1;
+      for (var i = 1; i < chunk.length; i++) {
+        if (chunk[i] === cur) n++;
+        else { runs.push(n); cur = chunk[i]; n = 1; }
+      }
+      runs.push(n);
+      var sum = runs.reduce(function (a, b) { return a + b; }, 0);
+      if (runs.length !== 6 || sum !== 11 || runs.some(function (w) { return w < 1 || w > 4; })) okRuns = false;
+    }
+    ok('Code 128：每個符號都是 3 條 3 空白、寬度 1-4、總和 11', okRuns);
+  })();
+
+  var c128Ctrl = false;
+  try { Barcode1D.encodeCode128('AB\u0001CD'); } catch (e) { c128Ctrl = /只支援可列印/.test(e.message); }
+  ok('Code 128：控制字元明確拒絕', c128Ctrl);
+
+  var c128CJK = false;
+  try { Barcode1D.encodeCode128('中文'); } catch (e) { c128CJK = /只支援可列印/.test(e.message); }
+  ok('Code 128：非 ASCII 明確拒絕', c128CJK);
+
+  eq('supports：認得三種格式',
+     ['ean13', 'code128', 'qrcode'].map(Barcode1D.supports), [true, true, false]);
+
+  section('barcode1d.js — 繪製與幾何');
+
+  var bLayout = Barcode1D.computeLayout(ean, {
+    width: 300, height: 120, marginMode: 'modules', showText: false
+  }, 1);
+  eq('1D computeLayout：寬度等於輸出寬度', bLayout.W, 300);
+  eq('1D computeLayout：無文字時總高等於高度', bLayout.totalHeight, 120);
+  ok('1D computeLayout：模組邊界遞增',
+     bLayout.edges.every(function (v, i) { return i === 0 || v >= bLayout.edges[i - 1]; }));
+  ok('1D computeLayout：左右留白符合 EAN-13 規範（11 / 7 模組）',
+     Math.abs(bLayout.edges[0] - 300 * 11 / 113) <= 1 &&
+     Math.abs(300 - bLayout.edges[95]) <= 300 * 7 / 113 + 1,
+     'left=' + bLayout.edges[0] + ' right=' + (300 - bLayout.edges[95]));
+
+  eq('1D minViableWidth：EAN-13 為 113', Barcode1D.minViableWidth(ean), 113);
+
+  var runs = Barcode1D.barRuns('1100110');
+  eq('barRuns：正確切出深色區段', runs, [[0, 2], [4, 6]]);
+
+  var bCanvas = document.createElement('canvas');
+  var bDrawn = Barcode1D.drawToCanvas(bCanvas, ean, {
+    width: 300, height: 120, marginMode: 'modules', showText: false, fg: '#000000', bg: '#ffffff'
+  }, 1);
+  eq('1D drawToCanvas：canvas 寬度 300', bCanvas.width, 300);
+  eq('1D drawToCanvas：canvas 高度 120', bCanvas.height, 120);
+
+  var bImg = bCanvas.getContext('2d').getImageData(0, 0, bCanvas.width, bCanvas.height).data;
+  function barDark(x, y) { return bImg[(y * bCanvas.width + x) * 4] < 128; }
+  eq('1D 算繪：靜區為白色', barDark(2, 60), false);
+
+  // 抽樣 60 個模組，比對畫素與 bits 是否一致
+  var barMismatch = 0;
+  for (var bs = 0; bs < 60; bs++) {
+    var idx = Math.floor(bs * 95 / 60);
+    var cx = Math.floor((bDrawn.edges[idx] + bDrawn.edges[idx + 1]) / 2);
+    if (barDark(cx, 60) !== (ean.bits[idx] === '1')) barMismatch++;
+  }
+  eq('1D 算繪：60 個抽樣模組與 bits 一致', barMismatch, 0);
+
+  var bSvg = Barcode1D.buildSvg(ean, {
+    width: 300, height: 120, marginMode: 'modules', showText: true, caption: ean.text, fg: '#000', bg: '#fff'
+  });
+  ok('1D buildSvg：開頭為 svg', bSvg.indexOf('<svg') === 0);
+  ok('1D buildSvg：寬度屬性 300', bSvg.indexOf('width="300"') !== -1);
+  ok('1D buildSvg：含 path（條紋）', /<path[^>]+d="M/.test(bSvg));
+  ok('1D buildSvg：含文字元素', bSvg.indexOf('<text') !== -1);
+
+  /* ---------------- barcode1d.js — UPC-A ---------------- */
+  section('barcode1d.js — UPC-A');
+
+  eq('UPC-A：11 位自動補檢查碼（03600029145 → 2）',
+     Barcode1D.encodeUPCA('03600029145').text, '036000291452');
+  eq('UPC-A：檢查碼函式回傳 2（03600029145）', Barcode1D.upcaCheckDigit('03600029145'), 2);
+  eq('UPC-A：已知 UPC（036000291452）原樣通過',
+     Barcode1D.encodeUPCA('036000291452').text, '036000291452');
+  eq('UPC-A：檢查碼函式（全 0 → 0）', Barcode1D.upcaCheckDigit('00000000000'), 0);
+  eq('UPC-A：檢查碼函式（全 9 → 3）', Barcode1D.upcaCheckDigit('99999999999'), 3);
+  // UPC-A 等同「首位為 0 的 EAN-13」，兩支函式必須得到同一個檢查碼
+  eq('UPC-A：與 EAN-13 檢查碼一致（首位補 0）',
+     Barcode1D.upcaCheckDigit('03600029145'), Barcode1D.ean13CheckDigit('003600029145'));
+
+  var upca = Barcode1D.encodeUPCA('036000291452');
+  eq('UPC-A：格式代號為 upca', upca.format, 'upca');
+  eq('UPC-A：模組數為 95', upca.modules, 95);
+  eq('UPC-A：bits 長度 95', upca.bits.length, 95);
+  eq('UPC-A：起始防護列 101', upca.bits.slice(0, 3), '101');
+  eq('UPC-A：中央防護列 01010', upca.bits.slice(45, 50), '01010');
+  eq('UPC-A：結束防護列 101', upca.bits.slice(92, 95), '101');
+  eq('UPC-A：左側 6 碼使用 L 樣式（第 1 碼 0 → L[0]）', upca.bits.slice(3, 10), Barcode1D.EAN_L[0]);
+  eq('UPC-A：右側 6 碼使用 R 樣式（最後 1 碼 2 → R[2]）', upca.bits.slice(85, 92), Barcode1D.EAN_R[2]);
+  eq('UPC-A：靜區為 9 / 9', Barcode1D.QUIET_ZONES.upca, { left: 9, right: 9 });
+  eq('UPC-A：最小可行寬度 9 + 95 + 9 = 113', Barcode1D.minViableWidth(upca), 113);
+
+  ok('UPC-A：檢查碼錯誤時明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCA('036000291453'); }, /檢查碼/));
+  ok('UPC-A：長度錯誤（10 位）時明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCA('1234567890'); }, /11 或 12 位/));
+  ok('UPC-A：長度錯誤（13 位）時明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCA('0360002914520'); }, /11 或 12 位/));
+  ok('UPC-A：非數字時明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCA('ABC00029145'); }, /只能使用數字/));
+  eq('UPC-A：supports 認得 upca', Barcode1D.supports('upca'), true);
+
+  /* ---------------- barcode1d.js — UPC-E ---------------- */
+  section('barcode1d.js — UPC-E');
+
+  eq('UPC-E：expandUPCEToUPCA 已知值（01234565 → 012345000065）',
+     Barcode1D.expandUPCEToUPCA('01234565'), '012345000065');
+  eq('UPC-E：compressUPCA 已知值（012345000065 → 01234565）',
+     Barcode1D.compressUPCA('012345000065'), '01234565');
+
+  var upce = Barcode1D.encodeUPCE('01234565');
+  eq('UPC-E：格式代號為 upce', upce.format, 'upce');
+  eq('UPC-E：模組數為 51', upce.modules, 51);
+  eq('UPC-E：bits 長度 51', upce.bits.length, 51);
+  eq('UPC-E：開頭必為 101', upce.bits.slice(0, 3), '101');
+  eq('UPC-E：結尾防護列必為 010101', upce.bits.slice(45, 51), '010101');
+  eq('UPC-E：UPCE_END 常數為 010101', Barcode1D.UPCE_END, '010101');
+  eq('UPC-E：靜區為 9 / 7', Barcode1D.QUIET_ZONES.upce, { left: 9, right: 7 });
+  eq('UPC-E：最小可行寬度 9 + 51 + 7 = 67', Barcode1D.minViableWidth(upce), 67);
+
+  // 6 / 7 / 8 位三種輸入長度必須指向同一個符號
+  var upce6 = Barcode1D.encodeUPCE('123456');              // 6 位：自動補數字系統 0 與檢查碼
+  var upce7 = Barcode1D.encodeUPCE('0123456' + '5');       // 7 位：數字系統 0 + 6 位 + 檢查碼
+  var upce8 = Barcode1D.encodeUPCE('0' + '123456' + '5');  // 8 位：數字系統 + 6 位 + 檢查碼
+  eq('UPC-E：6 位輸入自動補成 8 碼（01234565）', upce6.text, '01234565');
+  eq('UPC-E：7 位輸入的 8 碼', upce7.text, '01234565');
+  eq('UPC-E：8 位輸入原樣通過', upce8.text, '01234565');
+  eq('UPC-E：三種輸入長度得到相同的 bits',
+     [upce6.bits === upce7.bits, upce7.bits === upce8.bits], [true, true]);
+  eq('UPC-E：三種輸入長度的模組數都是 51',
+     [upce6.modules, upce7.modules, upce8.modules], [51, 51, 51]);
+
+  // 檢查碼 → 奇偶結構（parity）與樣式選擇
+  eq('UPC-E：UPCE_PARITY[5] 為 EOOEEO', Barcode1D.UPCE_PARITY[5], 'EOOEEO');
+  eq('UPC-E：UPCE_PARITY[3] 為 EEOOOE', Barcode1D.UPCE_PARITY[3], 'EEOOOE');
+  eq('UPC-E：檢查碼 5、資料碼 1 → 使用 EAN_G[1]', upce.bits.slice(3, 10), Barcode1D.EAN_G[1]);
+  // 規則 1（X6 = 0/1/2）的展開會把 X6 放到第 3 位
+  eq('UPC-E：285600 自動補出檢查碼 3', Barcode1D.encodeUPCE('285600').text, '02856003');
+  eq('UPC-E：規則 1 展開為 028000005603',
+     Barcode1D.expandUPCEToUPCA('02856003'), '028000005603');
+  eq('UPC-E：展開後的檢查碼自洽',
+     String(Barcode1D.upcaCheckDigit('028000005603'.slice(0, 11))), '3');
+  eq('UPC-E：可壓縮回原碼的規則 1 例子（X4X5 = 60）',
+     Barcode1D.compressUPCA('028000005605'), '02856005');
+
+  // 數字系統 1：同一組 6 位碼，parity 對應的樣式整體反轉
+  var upceNs1 = Barcode1D.encodeUPCE('12856000');
+  eq('UPC-E：數字系統 1 的 8 碼 text', upceNs1.text, '12856000');
+  eq('UPC-E：數字系統 1 第 1 碼使用 EAN_L[2]（量測值）', upceNs1.bits.slice(3, 10), Barcode1D.EAN_L[2]);
+  eq('UPC-E：數字系統 0 第 1 碼使用 EAN_G[2]（量測值）',
+     Barcode1D.encodeUPCE('285600').bits.slice(3, 10), Barcode1D.EAN_G[2]);
+  ok('UPC-E：數字系統 1 與系統 0 的完整 bits 不同',
+     upceNs1.bits !== Barcode1D.encodeUPCE('285600').bits);
+  eq('UPC-E：數字系統 1 的展開結果首碼為 1',
+     Barcode1D.expandUPCEToUPCA(upceNs1.text), '128000005600');
+  eq('UPC-E：兩者的開頭 101 與結尾 010101 完全相同',
+     [upceNs1.bits.slice(0, 3) === Barcode1D.encodeUPCE('285600').bits.slice(0, 3),
+      upceNs1.bits.slice(45) === Barcode1D.encodeUPCE('285600').bits.slice(45)],
+     [true, true]);
+  // L 樣式與「同數字的 R 樣式」才是位元反轉（不是 G 樣式）
+  eq('UPC-E：EAN_L 全表都是對應 EAN_R 的位元反轉',
+     Barcode1D.EAN_L.every(function (l, d) {
+       return l.replace(/1/g, 'x').replace(/0/g, '1').replace(/x/g, '0') === Barcode1D.EAN_R[d];
+     }), true);
+
+  ok('UPC-E：檢查碼錯誤時明確拒絕（7 位）',
+     throwsWith(function () { Barcode1D.encodeUPCE('0123456' + '0'); }, /檢查碼/));
+  ok('UPC-E：檢查碼錯誤時明確拒絕（8 位）',
+     throwsWith(function () { Barcode1D.encodeUPCE('0' + '123456' + '4'); }, /檢查碼/));
+  ok('UPC-E：非法數字系統碼（2）明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCE('21234565'); }, /數字系統/));
+  ok('UPC-E：非法數字系統碼（9）明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCE('91234562'); }, /數字系統/));
+  ok('UPC-E：長度錯誤（5 位）明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCE('12345'); }, /6、7 或 8 位/));
+  ok('UPC-E：長度錯誤（9 位）明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCE('123456789'); }, /6、7 或 8 位/));
+  ok('UPC-E：非數字時明確拒絕',
+     throwsWith(function () { Barcode1D.encodeUPCE('01234A'); }, /只能使用數字/));
+  eq('UPC-E：supports 認得 upce', Barcode1D.supports('upce'), true);
+
+  /* ---------------- UPC-A ↔ UPC-E 往返 ---------------- */
+  section('UPC-A ↔ UPC-E 往返（固定種子 200 筆）');
+
+  // 壓縮與展開的關係不對稱：
+  //   expand(compress(v)) === v   對任何 compress 成功的 v 都成立
+  //   compress(expand(c)) === c   只保證在「c 就是壓縮輸出」時成立
+  // 另外規則 2／規則 3 在「產品碼 000xx 且 X3 ≠ 3」時重疊，會產生兩種都合法的壓縮碼
+  // （兩者展開後都是同一個 UPC-A），所以 6 位往返不能斷言 compress(expand(c)) === c。
+  var rtRnd = mulberry32(20240517);
+  var rtBad = 0, rtNull = 0, rtCheckBad = 0, rtFirstBad = '';
+  var rtTries = 200;
+  for (var rt = 0; rt < rtTries; rt++) {
+    var eleven = '';
+    for (var rk = 0; rk < 11; rk++) eleven += String(Math.floor(rtRnd() * 10));
+    var upcaText = eleven + String(Barcode1D.upcaCheckDigit(eleven));
+
+    var compressed = Barcode1D.compressUPCA(upcaText);
+    if (compressed === null) { rtNull++; continue; }
+
+    var expanded = Barcode1D.expandUPCEToUPCA(compressed);
+    var twice = Barcode1D.compressUPCA(expanded);
+    if (expanded !== upcaText || twice !== compressed) {
+      rtBad++;
+      if (!rtFirstBad) rtFirstBad = upcaText + ' → ' + compressed + ' → ' + expanded + ' → ' + twice;
+    }
+    if (String(Barcode1D.upcaCheckDigit(expanded.slice(0, 11))) !== expanded[11]) rtCheckBad++;
+  }
+  eq('往返：expand(compress(v)) 與 compress 第二趟全部一致', rtBad, 0);
+  eq('往返：展開後的檢查碼全部自洽', rtCheckBad, 0);
+  ok('往返：沒有任何一筆不符', rtFirstBad === '', rtFirstBad);
+  lines.push('  註：' + rtTries + ' 筆純隨機 UPC-A 中可壓縮的有 ' + (rtTries - rtNull) +
+             ' 筆（其餘不符合 GS1 的壓縮規則，compress 回傳 null 是正確行為）');
+
+  // 由展開方向構造測資（保證取樣到足夠的可壓縮案例）
+  var buildRnd = mulberry32(777);
+  var builtBad = 0, builtNull = 0, builtFirstBad = '';
+  var sixSame = 0, sixDiff = 0;
+  for (var bi = 0; bi < 200; bi++) {
+    var six = '';
+    for (var bk = 0; bk < 6; bk++) six += String(Math.floor(buildRnd() * 10));
+    var upce8Text = Barcode1D.encodeUPCE(six).text;   // 6 位 → 8 碼
+    var upcaFull = Barcode1D.expandUPCEToUPCA(upce8Text);
+    var back = Barcode1D.compressUPCA(upcaFull);
+    if (back === null) { builtNull++; continue; }
+    if (back === upce8Text) sixSame++; else sixDiff++;
+    if (Barcode1D.expandUPCEToUPCA(back) !== upcaFull) {
+      builtBad++;
+      if (!builtFirstBad) builtFirstBad = upcaFull + ' → ' + back + ' → ' + Barcode1D.expandUPCEToUPCA(back);
+    }
+  }
+  eq('往返：展開方向構造的 200 筆全部都能壓縮', builtNull, 0);
+  eq('往返：壓縮結果展開後都回到同一個 UPC-A', builtBad, 0);
+  ok('往返：沒有任何一筆不一致', builtFirstBad === '', builtFirstBad);
+  eq('往返：6 → 8 → 12 → 8 碼的 200 筆都被處理', sixSame + sixDiff, 200);
+  lines.push('  註：其中 ' + sixDiff + ' 筆因為規則 2／3 重疊而得到另一組合法的 8 碼（展開後仍是同一個 UPC-A）');
+
+  /* ---------------- datamatrix.js ---------------- */
+  section('datamatrix.js');
+
+  var dmText = 'HUH*FL901';
+  var dm = DataMatrix.build(dmText);
+  var dmStats = matrixStats(dm.matrix);
+  eq('Data Matrix：格式代號為 datamatrix', dm.format, 'datamatrix');
+  eq('Data Matrix：text 原樣保留', dm.text, dmText);
+  eq('Data Matrix：rows 等於矩陣列數', dm.rows, dm.matrix.length);
+  eq('Data Matrix：cols 等於每列長度', dm.cols, dmStats.width);
+  eq('Data Matrix：本專案只用正方形（cols === rows）', dm.cols, dm.rows);
+  eq('Data Matrix：矩陣是合法矩形', dmStats.rectangular, true);
+  eq('Data Matrix：矩陣值只有 0 / 1', dmStats.bad, 0);
+  ok('Data Matrix：矩陣裡有深色模組', dmStats.dark > 0, 'dark=' + dmStats.dark);
+  eq('Data Matrix：sizeText 與尺寸一致', dm.sizeText, dm.cols + ' × ' + dm.rows);
+  eq('Data Matrix：minViableSize = max(cols,rows) + 8',
+     DataMatrix.minViableSize(dm), Math.max(dm.cols, dm.rows) + DataMatrix.DEFAULT_QUIET_MODULES * 2);
+
+  var dmAgain = DataMatrix.build(dmText);
+  eq('Data Matrix：同樣內容重複 build 得到相同矩陣',
+     JSON.stringify(dmAgain.matrix), JSON.stringify(dm.matrix));
+  eq('Data Matrix：重複 build 的 cols / rows / codewords 相同',
+     [dmAgain.cols, dmAgain.rows, dmAgain.codewords], [dm.cols, dm.rows, dm.codewords]);
+
+  ok('Data Matrix：空字串必須被拒絕（throw）',
+     throwsWith(function () { DataMatrix.build(''); }, /./));
+  ok('Data Matrix：null 必須被拒絕（throw）',
+     throwsWith(function () { DataMatrix.build(null); }, /./));
+
+  var dmCjk = DataMatrix.build('測試中文內容 😀');
+  ok('Data Matrix：中文 + Emoji 可編碼', dmCjk.cols > 0, dmCjk.sizeText);
+  ok('Data Matrix：中文內容的符號比短 ASCII 大', dmCjk.cols > dm.cols, dmCjk.cols + ' vs ' + dm.cols);
+  var dmBig = DataMatrix.build('A'.repeat(60));
+  eq('Data Matrix：60 個字元仍是合法正方形矩陣',
+     [dmBig.cols === dmBig.rows, matrixStats(dmBig).bad], [true, 0]);
+
+  // --- Canvas 實際算繪 ---
+  var dmOpts = {
+    width: 300, height: 300, marginMode: 'modules', marginModules: 4,
+    showText: false, fg: '#000000', bg: '#ffffff'
+  };
+  var dmCanvas = DataMatrix.renderCanvas(dm, dmOpts);
+  eq('Data Matrix：renderCanvas 寬度 = 300', dmCanvas.width, 300);
+  eq('Data Matrix：renderCanvas 高度 = 300', dmCanvas.height, 300);
+  ok('Data Matrix：renderCanvas 寬高不為 0', dmCanvas.width > 0 && dmCanvas.height > 0);
+  var dmDark = darkPixelCount(dmCanvas);
+  ok('Data Matrix：renderCanvas 有深色像素', dmDark > 20, 'dark=' + dmDark);
+
+  var dmLayout = DataMatrix.computeLayout(dm, dmOpts, 1);
+  eq('Data Matrix：computeLayout 的 ex 長度 = cols + 1', dmLayout.ex.length, dm.cols + 1);
+  eq('Data Matrix：computeLayout 的 ey 長度 = rows + 1', dmLayout.ey.length, dm.rows + 1);
+  ok('Data Matrix：computeLayout 模組邊界遞增',
+     dmLayout.ex.every(function (v, i) { return i === 0 || v >= dmLayout.ex[i - 1]; }) &&
+     dmLayout.ey.every(function (v, i) { return i === 0 || v >= dmLayout.ey[i - 1]; }));
+  document.getElementById('canvases').appendChild(dmCanvas);
+
+  // 抽樣 40 個模組，比對畫素與矩陣是否一致
+  var dmImg = dmCanvas.getContext('2d').getImageData(0, 0, dmCanvas.width, dmCanvas.height).data;
+  var dmMismatch = 0;
+  for (var ds = 0; ds < 40; ds++) {
+    var dRow = (ds * 7) % dm.rows;
+    var dCol = (ds * 13 + 3) % dm.cols;
+    var dcx = Math.floor((dmLayout.ex[dCol] + dmLayout.ex[dCol + 1]) / 2);
+    var dcy = Math.floor((dmLayout.ey[dRow] + dmLayout.ey[dRow + 1]) / 2);
+    if ((dmImg[(dcy * dmCanvas.width + dcx) * 4] < 128) !== (dm.matrix[dRow][dCol] === 1)) dmMismatch++;
+  }
+  eq('Data Matrix：算繪 40 個抽樣模組與矩陣一致', dmMismatch, 0);
+
+  var dmSvgOpts = {
+    width: 300, height: 300, marginMode: 'modules', marginModules: 4,
+    showText: true, caption: dmText, fg: '#000000', bg: '#ffffff'
+  };
+  var dmSvg = DataMatrix.buildSvg(dm, dmSvgOpts);
+  var dmSvgLayout = DataMatrix.computeLayout(dm, dmSvgOpts, 1);
+  ok('Data Matrix：buildSvg 開頭為 <svg', dmSvg.indexOf('<svg') === 0);
+  ok('Data Matrix：buildSvg 寬度屬性 = 300', dmSvg.indexOf('width="300"') !== -1);
+  ok('Data Matrix：buildSvg 高度屬性 = 含文字帶的總高',
+     dmSvg.indexOf('height="' + dmSvgLayout.totalHeight + '"') !== -1,
+     'totalHeight=' + dmSvgLayout.totalHeight);
+  ok('Data Matrix：無文字時總高等於高度',
+     DataMatrix.computeLayout(dm, dmOpts, 1).totalHeight === 300);
+  ok('Data Matrix：buildSvg 含 path（模組）', dmSvg.indexOf('<path') !== -1);
+  ok('Data Matrix：buildSvg（含文字）含 text 元素', dmSvg.indexOf('<text') !== -1);
+  ok('Data Matrix：buildSvg 與 renderCanvas 的寬度一致',
+     dmSvg.indexOf('width="' + dmCanvas.width + '"') !== -1);
+
+  /* ---------------- pdf417.js ---------------- */
+  section('pdf417.js');
+
+  var pdfText = 'HUH*FL901';
+  var pdf = PDF417.build(pdfText);
+  var pdfStats = matrixStats(pdf.matrix);
+  eq('PDF417：格式代號為 pdf417', pdf.format, 'pdf417');
+  eq('PDF417：text 原樣保留', pdf.text, pdfText);
+  eq('PDF417：rows 等於矩陣列數', pdf.rows, pdf.matrix.length);
+  eq('PDF417：cols 在 1..30 之間', pdf.cols >= 1 && pdf.cols <= 30, true);
+  eq('PDF417：rows 在 3..90 之間', pdf.rows >= 3 && pdf.rows <= 90, true);
+  eq('PDF417：矩陣是合法矩形（每列長度相同）', pdfStats.rectangular, true);
+  eq('PDF417：每列長度等於 moduleCols', pdfStats.width, pdf.moduleCols);
+  // 每列 = 起始圖案 17 + 左列指示碼 17 + cols × 17 + 右列指示碼 17 + 停止圖案 18
+  eq('PDF417：moduleCols = 17×cols + 69', pdf.moduleCols, 17 * pdf.cols + 69);
+  eq('PDF417：矩陣值只有 0 / 1', pdfStats.bad, 0);
+  ok('PDF417：矩陣裡有深色模組', pdfStats.dark > 0, 'dark=' + pdfStats.dark);
+  eq('PDF417：每列左端符合起始圖案（17 模組）',
+     pdf.matrix.every(function (row) { return row.slice(0, 17).join('') === '11111111010101000'; }), true);
+  eq('PDF417：每列右端符合停止圖案（18 模組）',
+     pdf.matrix.every(function (row) { return row.slice(-18).join('') === '111111101000101001'; }), true);
+  eq('PDF417：sizeText 含列數與欄數', pdf.sizeText, pdf.rows + ' 列 × ' + pdf.cols + ' 欄');
+  eq('PDF417：minViableSize = max(moduleCols, rows) + 8',
+     PDF417.minViableSize(pdf),
+     Math.max(pdf.moduleCols, pdf.rows) + PDF417.DEFAULT_QUIET_MODULES * 2);
+
+  var pdfAgain = PDF417.build(pdfText);
+  eq('PDF417：同樣內容重複 build 得到相同矩陣',
+     JSON.stringify(pdfAgain.matrix), JSON.stringify(pdf.matrix));
+  eq('PDF417：重複 build 的 cols / rows / ecLevel 相同',
+     [pdfAgain.cols, pdfAgain.rows, pdfAgain.ecLevel], [pdf.cols, pdf.rows, pdf.ecLevel]);
+
+  ok('PDF417：空字串必須被拒絕（throw）',
+     throwsWith(function () { PDF417.build(''); }, /./));
+  ok('PDF417：null 必須被拒絕（throw）',
+     throwsWith(function () { PDF417.build(null); }, /./));
+  ok('PDF417：中文內容可編碼', PDF417.build('測試中文內容').rows >= 3);
+
+  // --- Canvas 實際算繪 ---
+  var pdfOpts = {
+    width: 300, height: 300, marginMode: 'modules', marginModules: 4,
+    showText: false, fg: '#000000', bg: '#ffffff'
+  };
+  var pdfCanvas = PDF417.renderCanvas(pdf, pdfOpts);
+  ok('PDF417：renderCanvas 寬度不為 0', pdfCanvas.width > 0, String(pdfCanvas.width));
+  ok('PDF417：renderCanvas 高度不為 0', pdfCanvas.height > 0, String(pdfCanvas.height));
+  ok('PDF417：renderCanvas 不超過指定尺寸',
+     pdfCanvas.width <= 300 && pdfCanvas.height <= 300,
+     pdfCanvas.width + 'x' + pdfCanvas.height);
+  var pdfDark = darkPixelCount(pdfCanvas);
+  ok('PDF417：renderCanvas 有深色像素', pdfDark > 20, 'dark=' + pdfDark);
+
+  var pdfLayout = PDF417.computeLayout(pdf, pdfOpts, 1);
+  eq('PDF417：computeLayout 的 ex 長度 = moduleCols + 1', pdfLayout.ex.length, pdf.moduleCols + 1);
+  eq('PDF417：computeLayout 的 ey 長度 = rows + 1', pdfLayout.ey.length, pdf.rows + 1);
+  ok('PDF417：computeLayout 保留長寬比（模組為正方形）',
+     Math.abs((pdfLayout.ex[1] - pdfLayout.ex[0]) - (pdfLayout.ey[1] - pdfLayout.ey[0])) <= 1,
+     'x=' + (pdfLayout.ex[1] - pdfLayout.ex[0]) + ' y=' + (pdfLayout.ey[1] - pdfLayout.ey[0]));
+  document.getElementById('canvases').appendChild(pdfCanvas);
+
+  // 抽樣 40 個模組（PDF417 的模組很窄，寬度不足 1px 的抽樣點跳過）
+  var pdfImg = pdfCanvas.getContext('2d').getImageData(0, 0, pdfCanvas.width, pdfCanvas.height).data;
+  var pdfMismatch = 0, pdfSampled = 0;
+  for (var ps = 0; ps < 40; ps++) {
+    var pRow = (ps * 5 + 1) % pdf.rows;
+    var pCol = (ps * 13 + 3) % pdf.moduleCols;
+    if (pdfLayout.ex[pCol + 1] - pdfLayout.ex[pCol] < 1) continue;
+    var pcx = Math.floor((pdfLayout.ex[pCol] + pdfLayout.ex[pCol + 1]) / 2);
+    var pcy = Math.floor((pdfLayout.ey[pRow] + pdfLayout.ey[pRow + 1]) / 2);
+    pdfSampled++;
+    if ((pdfImg[(pcy * pdfCanvas.width + pcx) * 4] < 128) !== (pdf.matrix[pRow][pCol] === 1)) pdfMismatch++;
+  }
+  ok('PDF417：抽樣到的模組數足夠', pdfSampled >= 20, 'sampled=' + pdfSampled);
+  eq('PDF417：算繪抽樣模組與矩陣一致', pdfMismatch, 0);
+
+  var pdfSvgOpts = {
+    width: 300, height: 300, marginMode: 'modules', marginModules: 4,
+    showText: true, caption: pdfText, fg: '#000000', bg: '#ffffff'
+  };
+  var pdfSvg = PDF417.buildSvg(pdf, pdfSvgOpts);
+  var pdfSvgLayout = PDF417.computeLayout(pdf, pdfSvgOpts, 1);
+  ok('PDF417：buildSvg 開頭為 <svg', pdfSvg.indexOf('<svg') === 0);
+  ok('PDF417：buildSvg 寬度屬性與 layout 一致',
+     pdfSvg.indexOf('width="' + pdfSvgLayout.W + '"') !== -1, 'W=' + pdfSvgLayout.W);
+  ok('PDF417：buildSvg 高度屬性 = 含文字帶的總高',
+     pdfSvg.indexOf('height="' + pdfSvgLayout.totalHeight + '"') !== -1,
+     'totalHeight=' + pdfSvgLayout.totalHeight);
+  ok('PDF417：含文字時總高增加', pdfSvgLayout.totalHeight > pdfLayout.totalHeight);
+  ok('PDF417：buildSvg 含 path（模組）', pdfSvg.indexOf('<path') !== -1);
+  ok('PDF417：buildSvg（含文字）含 text 元素', pdfSvg.indexOf('<text') !== -1);
+  ok('PDF417：buildSvg 寬度與 renderCanvas 寬度一致',
+     pdfSvg.indexOf('width="' + pdfCanvas.width + '"') !== -1);
+
+  /* ---------------- zip.js ---------------- */
+  section('zip.js');
+
+  var binary = new Uint8Array(300);
+  for (var b = 0; b < binary.length; b++) binary[b] = (b * 17) & 0xff;
+
+  eq('crc32：已知值 "123456789"',
+     ZipWriter.crc32(new TextEncoder().encode('123456789')), 0xCBF43926);
+
+  var entries = [
+    { name: '001-test.png', data: binary },
+    { name: '002-中文.svg', data: '<svg/>' },
+    { name: '003-empty.dat', data: new Uint8Array(0) }
+  ];
+  var blob = ZipWriter.createZip(entries);
+  ok('createZip：回傳 Blob', blob instanceof Blob && blob.size > 100, 'size=' + blob.size);
+
+  blob.arrayBuffer().then(function (buffer) {
+    var bytes = new Uint8Array(buffer);
+    eq('createZip：本機檔案標頭簽章 PK\\x03\\x04',
+       [bytes[0], bytes[1], bytes[2], bytes[3]], [0x50, 0x4B, 0x03, 0x04]);
+    eq('createZip：結尾記錄簽章 PK\\x05\\x06',
+       [bytes[bytes.length - 22], bytes[bytes.length - 21]], [0x50, 0x4B]);
+
+    // --- Blob → dataURL（PNG 下載路徑）---
+    section('下載路徑');
+    return new Promise(function (resolve) {
+      canvas.toBlob(function (pngBlob) {
+        ok('canvas.toBlob：產生 PNG', pngBlob && pngBlob.type === 'image/png' && pngBlob.size > 100,
+           pngBlob ? pngBlob.type + ' ' + pngBlob.size + 'B' : 'null');
+        resolve();
+      }, 'image/png');
+    });
+  }).then(function () {
+    lines.push('');
+    lines.push('結果：' + pass + ' 通過 / ' + fail + ' 失敗');
+    report();
+  }).catch(function (err) {
+    lines.push('例外：' + (err && err.message ? err.message : err));
+    fail++;
+    report();
+  });
+})();
+</script>
+</body>
+</html>

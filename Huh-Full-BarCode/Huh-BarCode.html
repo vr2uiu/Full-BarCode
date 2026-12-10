@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="auto">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Huhtamaki HK (WMS-Barcode)｜批次二維碼產生器</title>
+<meta name="description" content="可批次產生條碼的線上工具：支援 QR Code、Data Matrix、PDF417、UPC-A、UPC-E、EAN-13 與 Code 128，可用 CSV 匯入與複製貼上，自訂寬度、高度、邊距與容錯等級，並可下載 PNG / SVG / JPG / WEBP 或打包成 ZIP。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234f46e5'/%3E%3Cg fill='%23fff'%3E%3Crect x='5' y='5' width='9' height='9'/%3E%3Crect x='18' y='5' width='9' height='9'/%3E%3Crect x='5' y='18' width='9' height='9'/%3E%3Crect x='18' y='18' width='3.5' height='3.5'/%3E%3Crect x='23.5' y='23.5' width='3.5' height='3.5'/%3E%3Crect x='18' y='23.5' width='3.5' height='3.5'/%3E%3Crect x='23.5' y='18' width='3.5' height='3.5'/%3E%3C/g%3E%3C/svg%3E" />
+<link rel="stylesheet" href="assets/css/styles.css" />
+</head>
+<body>
+
+<!-- ============ 圖示 sprite ============ -->
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 6h1.5M17 6h1.5M6 17h1.5" stroke="currentColor" stroke-width="1.7"/><path d="M14 14h3v3h-3zM20 14h1M14 20h1M18 18h3v3h-3z" fill="currentColor"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M8 8l4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M7 9V3h10v6"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M7 14h10v7H7z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M8 12l4 4 4-4M4 18v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.3 2.4c-.6.2-.9.8-.9 1.4v.4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 1 1 1.6 6.4"/><path d="M4 4v6h6"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
+
+<!-- ============ 頂部列 ============ -->
+<header class="topbar">
+  <div class="topbar__brand">
+    <span class="topbar__logo"><svg><use href="#i-qr"/></svg></span>
+    <h1>Huhtamaki HK (WMS-Barcode)<span>批次二維碼產生器 (有問題聯絡 Wilson Ho - 62080195)</span></h1>
+  </div>
+  <div class="topbar__actions">
+    <button type="button" class="iconbtn" id="btnTheme" title="切換深色／淺色主題" aria-label="切換主題"><svg><use href="#i-theme"/></svg></button>
+    <button type="button" class="iconbtn" id="btnHelp" title="使用說明" aria-label="使用說明"><svg><use href="#i-help"/></svg></button>
+  </div>
+</header>
+
+<!-- ============ 主體三欄 ============ -->
+<main class="shell">
+
+  <!-- 左：格式 -->
+  <aside class="panel panel--formats" id="panelFormats">
+    <div class="panel__head"><h2>選擇條碼格式</h2></div>
+    <div class="panel__body">
+      <label class="search">
+        <svg><use href="#i-search"/></svg>
+        <input type="search" id="formatSearch" placeholder="搜尋格式…" autocomplete="off" />
+      </label>
+      <div id="formatList"></div>
+      <p class="panel__note">目前已實作 <strong>QR Code</strong>、<strong>Data Matrix</strong>、<strong>PDF417</strong>、<strong>UPC-A</strong>、<strong>UPC-E</strong>、<strong>EAN-13</strong> 與 <strong>Code 128</strong>；其餘格式保留版面位置但尚未啟用。</p>
+    </div>
+  </aside>
+
+  <!-- 中：輸入 + 輸出 -->
+  <section class="panel panel--work">
+    <div class="work__head">
+      <h2>輸入條碼內容（每行一筆）</h2>
+      <div class="work__tools">
+        <button type="button" class="btn btn--ghost" id="btnImport"><svg><use href="#i-upload"/></svg>匯入 CSV</button>
+        <button type="button" class="btn btn--ghost" id="btnSequence"><svg><use href="#i-list"/></svg>建立序號</button>
+        <input type="file" id="fileInput" accept=".csv,.tsv,.txt,text/csv,text/plain" hidden />
+      </div>
+    </div>
+
+    <div class="work__editor">
+      <textarea id="input" spellcheck="false" autocomplete="off"></textarea>
+      <div class="dropzone" id="dropzone" hidden><span>放開以匯入 CSV 檔</span></div>
+    </div>
+    <p class="hint">
+      提示：若要自訂條碼下方的文字，請在內容後按 <kbd>Tab</kbd> 再輸入文字；也可直接從 Excel 複製「條碼內容 + 顯示文字」兩欄貼上。
+      也可將 <code>.csv</code> 檔拖曳到輸入框。
+    </p>
+
+    <div class="output__head">
+      <h2>輸出 <span class="badge" id="countBadge">0</span> <span class="badge badge--muted" id="metaBadge"></span></h2>
+      <div class="output__tools">
+        <button type="button" class="btn btn--ghost btn--sm" id="btnCopy" title="複製所有條碼內容"><svg><use href="#i-copy"/></svg>複製內容</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="btnPrint" title="列印標籤"><svg><use href="#i-print"/></svg>列印標籤</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="btnClear" title="清空輸入"><svg><use href="#i-trash"/></svg>清空</button>
+        <button type="button" class="btn btn--primary btn--sm" id="btnDownloadAll"><svg><use href="#i-download"/></svg>下載全部</button>
+      </div>
+    </div>
+
+    <div class="progress" id="progress" hidden>
+      <div class="progress__bar"><i id="progressFill"></i></div>
+      <span id="progressText">準備中…</span>
+      <button type="button" class="btn btn--ghost btn--xs" id="btnCancelJob">取消</button>
+    </div>
+
+    <div class="grid" id="outputGrid"></div>
+    <div class="empty" id="emptyState">
+      <svg><use href="#i-qr"/></svg>
+      <p>輸入內容或匯入 CSV，條碼會即時顯示在這裡。</p>
+    </div>
+  </section>
+
+  <!-- 右：選項 -->
+  <aside class="panel panel--options">
+    <div class="panel__head"><h2>選項</h2></div>
+    <div class="panel__body">
+
+      <div class="field field--row">
+        <label for="optShowText">顯示文字</label>
+        <input type="checkbox" id="optShowText" class="switch" checked />
+      </div>
+
+      <div class="field">
+        <label for="optMaxDisplay">預覽最大顯示寬度 (px)</label>
+        <input type="number" id="optMaxDisplay" min="40" max="800" step="10" value="120" />
+      </div>
+
+      <div class="field">
+        <label for="optWidth">寬度 (px)</label>
+        <input type="number" id="optWidth" min="32" max="4000" step="1" value="300" />
+      </div>
+
+      <div class="field">
+        <label for="optHeight">高度 (px)</label>
+        <div class="field__inline">
+          <input type="number" id="optHeight" min="32" max="4000" step="1" value="300" />
+          <button type="button" class="iconbtn iconbtn--sm is-on" id="optLock" title="鎖定長寬比" aria-pressed="true" aria-label="鎖定長寬比"><svg><use href="#i-lock"/></svg></button>
+        </div>
+        <p class="sub">鎖定時高度跟隨寬度，維持正方形以確保可掃描。切換格式時會自動套用預設尺寸：一維條碼 500 × 200、二維條碼 300 × 300。</p>
+      </div>
+
+      <div class="field" id="fieldMargin">
+        <label for="optMarginMode">邊距／靜區</label>
+        <div class="field__inline">
+          <select id="optMarginMode">
+            <option value="modules" id="optMarginModules" selected>標準（4 模組）</option>
+            <option value="px">自訂 px</option>
+          </select>
+          <input type="number" id="optMarginPx" min="0" max="400" step="1" value="10" disabled />
+        </div>
+        <p class="sub" id="marginHint">標準靜區可確保掃描穩定；改為自訂時數值為輸出像素。</p>
+      </div>
+
+      <div class="field" id="fieldEc">
+        <label for="optEc">容錯等級 (Error correction)</label>
+        <select id="optEc">
+          <option value="L">L — 約 7%</option>
+          <option value="M" selected>M — 約 15%（建議）</option>
+          <option value="Q">Q — 約 25%</option>
+          <option value="H">H — 約 30%</option>
+        </select>
+        <p class="sub" id="ecHint" hidden></p>
+      </div>
+
+      <div class="field field--colors">
+        <label>顏色</label>
+        <div class="field__inline">
+          <span class="colorwrap"><input type="color" id="optFg" value="#000000" /><em>前景</em></span>
+          <span class="colorwrap"><input type="color" id="optBg" value="#ffffff" /><em>背景</em></span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="optFormat">下載格式</label>
+        <select id="optFormat">
+          <option value="png" selected>PNG（點陣圖）</option>
+          <option value="svg">SVG（向量）</option>
+          <option value="jpg">JPG（點陣圖）</option>
+          <option value="webp">WEBP（點陣圖，較小）</option>
+        </select>
+      </div>
+
+      <button type="button" class="btn btn--download" id="btnDownload"><svg><use href="#i-download"/></svg>下載</button>
+      <div class="save-row">
+        <p class="save-target" id="saveTarget"></p>
+        <button type="button" class="btn btn--ghost btn--sm" id="btnChooseFolder" hidden title="選擇其他的存檔資料夾"><svg><use href="#i-folder"/></svg>變更…</button>
+      </div>
+      <button type="button" class="btn btn--ghost btn--block btn--sm" id="btnResetFolder" hidden><svg><use href="#i-reset"/></svg>回復預設存檔位置</button>
+      <button type="button" class="btn btn--ghost btn--block" id="btnReset"><svg><use href="#i-reset"/></svg>回復預設選項</button>
+      <p class="sub sub--center" id="optSummary"></p>
+    </div>
+  </aside>
+</main>
+
+<!-- ============ CSV 匯入對話框 ============ -->
+<dialog class="dlg" id="dlgCsv">
+  <form method="dialog" class="dlg__form">
+    <header class="dlg__head">
+      <h3>匯入 CSV</h3>
+      <button type="button" class="iconbtn iconbtn--sm" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button>
+    </header>
+    <div class="dlg__body">
+      <p class="dlg__file"><svg><use href="#i-file"/></svg><span id="csvFileName">—</span></p>
+      <div class="dlg__grid">
+        <label class="field"><span>分隔符號</span>
+          <select id="csvDelim">
+            <option value="auto">自動偵測</option>
+            <option value=",">逗號 ,</option>
+            <option value=";">分號 ;</option>
+            <option value="\t">Tab</option>
+          </select>
+        </label>
+        <label class="field"><span>條碼內容欄位</span><select id="csvValueCol"></select></label>
+        <label class="field"><span>顯示文字欄位</span><select id="csvCaptionCol"></select></label>
+        <label class="field field--row"><span>第一列是標題</span><input type="checkbox" id="csvHeader" class="switch" checked /></label>
+      </div>
+      <div class="dlg__preview"><table id="csvPreview"></table></div>
+      <p class="sub" id="csvStats">—</p>
+    </div>
+    <footer class="dlg__foot">
+      <button type="button" class="btn btn--ghost" data-close>取消</button>
+      <button type="button" class="btn btn--ghost" id="csvAppend">附加</button>
+      <button type="button" class="btn btn--primary" id="csvReplace">取代並匯入</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- ============ 序號產生器對話框 ============ -->
+<dialog class="dlg" id="dlgSeq">
+  <form method="dialog" class="dlg__form">
+    <header class="dlg__head">
+      <h3>建立序號</h3>
+      <button type="button" class="iconbtn iconbtn--sm" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button>
+    </header>
+    <div class="dlg__body">
+      <div class="dlg__grid">
+        <label class="field"><span>前綴</span><input type="text" id="seqPrefix" value="huh*FL" /></label>
+        <label class="field"><span>後綴</span><input type="text" id="seqSuffix" value="" /></label>
+        <label class="field"><span>起始號碼</span><input type="number" id="seqStart" value="901" step="1" /></label>
+        <label class="field"><span>數量</span><input type="number" id="seqCount" value="5" min="1" max="2000" step="1" /></label>
+        <label class="field"><span>每次遞增</span><input type="number" id="seqStep" value="1" step="1" /></label>
+        <label class="field"><span>補零位數</span><input type="number" id="seqPad" value="3" min="0" max="12" step="1" /></label>
+      </div>
+      <p class="sub">預覽：<code id="seqPreview">—</code></p>
+      <label class="field field--row"><span>取代現有內容</span><input type="checkbox" id="seqReplace" class="switch" checked /></label>
+    </div>
+    <footer class="dlg__foot">
+      <button type="button" class="btn btn--ghost" data-close>取消</button>
+      <button type="button" class="btn btn--primary" id="seqGenerate">產生</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- ============ 說明對話框 ============ -->
+<dialog class="dlg" id="dlgHelp">
+  <form method="dialog" class="dlg__form">
+    <header class="dlg__head">
+      <h3>使用說明</h3>
+      <button type="button" class="iconbtn iconbtn--sm" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button>
+    </header>
+    <div class="dlg__body dlg__body--doc">
+      <h4>1. 輸入資料</h4>
+      <ul>
+        <li>在輸入框「每行一筆」輸入要編碼的內容。</li>
+        <li>同一行用 <kbd>Tab</kbd> 分隔，第二欄會成為條碼下方的顯示文字（例如 <code>huh*FL901→A-01</code>）。</li>
+        <li>按「匯入 CSV」可讀取 <code>.csv</code>／<code>.tsv</code>／<code>.txt</code>，並在對話框內選擇欄位對應。</li>
+        <li>也可直接把 CSV 檔拖曳到輸入框。</li>
+        <li>「建立序號」可快速產生連續編號（前綴＋補零流水號＋後綴）。</li>
+      </ul>
+      <h4>2. 選擇條碼格式</h4>
+      <ul>
+        <li><strong>一維條碼</strong>：UPC-A（11 或 12 位數字）、UPC-E（6／7／8 位數字）、EAN-13（12 或 13 位數字）、Code 128（可列印 ASCII）。數字格式若少給檢查碼會自動補上。</li>
+        <li><strong>二維條碼</strong>：QR Code、Data Matrix、PDF417，都可放入中文與 Emoji。</li>
+        <li>切換到一維格式時尺寸自動變為 <strong>500 × 200</strong> 並解除長寬鎖定；切換到二維格式時回到 <strong>300 × 300</strong> 並恢復鎖定。</li>
+        <li><strong>PDF417 會保持自己的長寬比</strong>（不拉伸），因此實際高度由寬度決定。</li>
+      </ul>
+      <h4>3. 調整尺寸與樣式</h4>
+      <ul>
+        <li><strong>預覽最大顯示寬度</strong>：只影響畫面預覽大小，方便一次瀏覽大量條碼。</li>
+        <li><strong>寬度／高度</strong>：下載檔案的實際像素尺寸。鎖頭圖示可解除長寬連動；QR Code、Data Matrix 建議維持正方形。</li>
+        <li><strong>邊距／靜區</strong>：預設「標準」符合各符碼規範（QR 4 模組、Data Matrix 至少 1、PDF417 至少 2、各一維條碼依其規範），可確保掃描穩定。</li>
+        <li><strong>容錯等級</strong>：只有 QR Code 有這個選項；Data Matrix 與 PDF417 的容錯由符號本身決定。</li>
+      </ul>
+      <h4>4. 下載與列印</h4>
+      <ul>
+        <li>每張卡片右上角可單獨下載該筆。</li>
+        <li>「下載」／「下載全部」會依選擇的格式輸出；多筆時自動打包成一個 ZIP 檔。</li>
+        <li><strong><code>啟動.bat</code></strong> 開啟時，檔案會直接存進<strong>您的 Downloads 資料夾</strong>（<code>%USERPROFILE%\Downloads</code>），不跳「另存新檔」視窗。</li>
+        <li>存檔位置下方有 <strong>「變更…」</strong> 按鈕，可以指定<strong>其他資料夾</strong>；指定後會以您選的資料夾為準，按「回復預設存檔位置」即可退回 Downloads。</li>
+        <li>「列印標籤」會以標籤排版列印目前輸出。</li>
+      </ul>
+      <h4>5. 其他</h4>
+      <ul>
+        <li>所有編碼都在你的瀏覽器本機完成，資料不會上傳到任何伺服器，離線也能使用。</li>
+        <li>QR Code 編碼核心採用 Kazuhiko Arase 的 <em>qrcode-generator</em>（MIT 授權）。</li>
+        <li>有問題可以聯絡 Wilson Ho (852-62080195)。條碼產生器是 Huhtamaki-HK 的 WMS 的部份功能。 </li>
+      </ul>
+    </div>
+    <footer class="dlg__foot"><button type="button" class="btn btn--primary" data-close>知道了</button></footer>
+  </form>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+<script src="assets/js/vendor/qrcode-generator.js"></script>
+<script src="assets/js/parse.js"></script>
+<script src="assets/js/zip.js"></script>
+<script src="assets/js/qrkit.js"></script>
+<script src="assets/js/barcode1d.js"></script>
+<script src="assets/js/datamatrix.js"></script>
+<script src="assets/js/pdf417.js"></script>
+<script src="assets/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,142 @@
+[
+  {
+    "format": "ean13",
+    "input": "12345678901",
+    "note": "11 位（長度錯誤）",
+    "rejected": true,
+    "message": "EAN-13 需要 12 或 13 位數字，目前是 11 位"
+  },
+  {
+    "format": "ean13",
+    "input": "12345678901234",
+    "note": "14 位（長度錯誤）",
+    "rejected": true,
+    "message": "EAN-13 需要 12 或 13 位數字，目前是 14 位"
+  },
+  {
+    "format": "ean13",
+    "input": "ABC123456789",
+    "note": "含非數字",
+    "rejected": true,
+    "message": "EAN-13 只能使用數字（0-9）"
+  },
+  {
+    "format": "ean13",
+    "input": "5901234123458",
+    "note": "檢查碼錯誤（應為 7）",
+    "rejected": true,
+    "message": "EAN-13 檢查碼不正確：應為 7（5901234123457）"
+  },
+  {
+    "format": "ean13",
+    "input": "",
+    "note": "空字串",
+    "rejected": true,
+    "message": "EAN-13 只能使用數字（0-9）"
+  },
+  {
+    "format": "upca",
+    "input": "1234567890",
+    "note": "10 位（長度錯誤）",
+    "rejected": true,
+    "message": "UPC-A 需要 11 或 12 位數字，目前是 10 位"
+  },
+  {
+    "format": "upca",
+    "input": "1234567890123",
+    "note": "13 位（長度錯誤）",
+    "rejected": true,
+    "message": "UPC-A 需要 11 或 12 位數字，目前是 13 位"
+  },
+  {
+    "format": "upca",
+    "input": "ABC000291452",
+    "note": "含非數字",
+    "rejected": true,
+    "message": "UPC-A 只能使用數字（0-9）"
+  },
+  {
+    "format": "upca",
+    "input": "036000291453",
+    "note": "檢查碼錯誤（應為 2）",
+    "rejected": true,
+    "message": "UPC-A 檢查碼不正確：應為 2（036000291452）"
+  },
+  {
+    "format": "upca",
+    "input": "",
+    "note": "空字串",
+    "rejected": true,
+    "message": "UPC-A 只能使用數字（0-9）"
+  },
+  {
+    "format": "upce",
+    "input": "12345",
+    "note": "5 位（長度錯誤）",
+    "rejected": true,
+    "message": "UPC-E 需要 6、7 或 8 位數字，目前是 5 位"
+  },
+  {
+    "format": "upce",
+    "input": "123456789",
+    "note": "9 位（長度錯誤）",
+    "rejected": true,
+    "message": "UPC-E 需要 6、7 或 8 位數字，目前是 9 位"
+  },
+  {
+    "format": "upce",
+    "input": "ABCDEF",
+    "note": "含非數字字元",
+    "rejected": true,
+    "message": "UPC-E 只能使用數字（0-9）"
+  },
+  {
+    "format": "upce",
+    "input": "01234566",
+    "note": "檢查碼錯誤（應為 5）",
+    "rejected": true,
+    "message": "UPC-E 檢查碼不正確：應為 5（01234565）"
+  },
+  {
+    "format": "upce",
+    "input": "21234565",
+    "note": "數字系統碼不是 0 或 1",
+    "rejected": true,
+    "message": "UPC-E 的數字系統碼只能是 0 或 1，目前是 2"
+  },
+  {
+    "format": "upce",
+    "input": "",
+    "note": "空字串",
+    "rejected": true,
+    "message": "UPC-E 只能使用數字（0-9）"
+  },
+  {
+    "format": "code128",
+    "input": "",
+    "note": "空字串",
+    "rejected": true,
+    "message": "Code 128 內容不可為空"
+  },
+  {
+    "format": "code128",
+    "input": "ABC\u0001DEF",
+    "note": "含控制字元",
+    "rejected": true,
+    "message": "Code 128 只支援可列印的 ASCII 字元（空白到 ~）；第 4 個字元不支援"
+  },
+  {
+    "format": "code128",
+    "input": "中文內容",
+    "note": "非 ASCII",
+    "rejected": true,
+    "message": "Code 128 只支援可列印的 ASCII 字元（空白到 ~）；第 1 個字元不支援"
+  },
+  {
+    "format": "code128",
+    "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "note": "超過長度上限",
+    "rejected": true,
+    "message": "Code 128 內容過長（上限 200 個字元）"
+  }
+]

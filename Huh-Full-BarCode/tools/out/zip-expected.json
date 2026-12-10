@@ -1,0 +1,26 @@
+[
+  {
+    "name": "001-huh_FL901.png",
+    "size": 1024,
+    "sha256": "ffbad8f947474cfdd5b2bb22d7e0bf5ee8ba2b7af859d0c2bb28622db6a4be47",
+    "crc32": 1877644136
+  },
+  {
+    "name": "002-測試條碼.svg",
+    "size": 30,
+    "sha256": "d0a52cce1a3975f15bb8e353baf16611af2d12cdaf9f86a8e7ad16e773b0c04b",
+    "crc32": 2876013473
+  },
+  {
+    "name": "003-short.txt",
+    "size": 9,
+    "sha256": "44b1364ec169b8656ac750472bc210fa6454e2ab137520bc5744e2aa18ddfb3b",
+    "crc32": 2895475595
+  },
+  {
+    "name": "004-empty.dat",
+    "size": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "crc32": 0
+  }
+]

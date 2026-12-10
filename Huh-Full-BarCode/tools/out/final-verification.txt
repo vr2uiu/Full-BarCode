@@ -1,0 +1,38 @@
+﻿=== 1. JavaScript 語法檢查 ===
+  OK   assets/js/app.js
+  OK   assets/js/parse.js
+  OK   assets/js/qrkit.js
+  OK   assets/js/zip.js
+  OK   tools/serve.cjs
+  OK   tools/gen-testdata.cjs
+  OK   tools/check-scope.cjs
+  OK   tools/run-browser-tests.cjs
+
+=== 2. 作用域重複宣告檢查 ===
+    [PASS] assets\js\app.js（87 個頂層宣告，無重複）
+    [PASS] assets\js\parse.js（10 個頂層宣告，無重複）
+    [PASS] assets\js\qrkit.js（12 個頂層宣告，無重複）
+    [PASS] assets\js\zip.js（5 個頂層宣告，無重複）
+  
+  結果：全部通過
+
+=== 3. QR 解碼 + ZIP 驗證 ===
+  qr-matrices.json: 10 cases, versions = 1,2,3,4, ec = L,M,Q,H
+  sample.zip: 1515 bytes, 4 entries
+    小計：10 通過 / 0 失敗 / 0 未支援
+  == ZIP 驗證 ==
+    [PASS] 4 個成員，CRC32、大小、SHA-256、STORE 模式與 UTF-8 檔名皆正確
+  
+  結果：全部通過（10 個 QR 案例 + ZIP）
+
+=== 4. 瀏覽器測試 + 截圖 ===
+  結果：89 通過 / 0 失敗
+  結果：74 通過 / 0 失敗
+  app.png  159173 bytes
+  selftest.png  162472 bytes
+  apptest.png  136500 bytes
+  PASS  apptest  (APPTEST-OK, 0 項失敗)
+  PASS  selftest  (SELFTEST-OK, 0 項失敗)
+
+=== 總結 ===
+  scope check exit=0 | python exit=0 | browser tests exit=0

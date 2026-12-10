@@ -1,0 +1,1453 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<title>Huhtamaki HK (WMS-Barcode) — 應用程式整合測試</title>
+<style>
+  body { font: 13px/1.5 Consolas, monospace; background: #fff; color: #111; margin: 0; padding: 14px 18px; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  #summary { font: 700 20px/1.4 Consolas, monospace; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
+  #summary.ok { background: #e7f7ee; color: #067647; border: 2px solid #067647; }
+  #summary.bad { background: #fdecea; color: #b42318; border: 2px solid #b42318; }
+  #failures { color: #b42318; font-weight: 700; margin-bottom: 10px; white-space: pre-wrap; }
+  #results { white-space: pre-wrap; column-count: 2; column-gap: 26px; font-size: 11px; line-height: 1.4; }
+  #frame { width: 1200px; height: 640px; border: 1px solid #ccc; margin-top: 8px; }
+  .note { color: #666; font-size: 11px; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<h1>Huhtamaki HK (WMS-Barcode) — 應用程式整合測試（驅動真實的 Huh-BarCode.html）</h1>
+<p class="note">本頁以 iframe 載入 <code>../Huh-BarCode.html</code>，透過 <code>window.QRStudio</code> 與真實 DOM 事件驅動，
+不複製任何應用程式碼。必須以 <b>http://</b> 開啟（file:// 的 iframe 屬不透明來源，無法跨框架存取）。<br>
+涵蓋範圍：啟動與文案、輸入 → 編碼 → 繪製、容量溢出、CSV 匯入、選項與尺寸、
+一維條碼（EAN-13 / Code 128 / <b>UPC-A</b> / <b>UPC-E</b>）、二維條碼（QR / <b>Data Matrix</b> / <b>PDF417</b>）、
+<b>切換格式的尺寸預設（一維 500×200 解除鎖定 / 二維 300×300 鎖定）</b>、
+單筆與批次下載（PNG / SVG / ZIP）、直接存檔到 Downloads、
+沒有本機伺服器時的 File System Access 替代路徑、列印、持久化與清除。</p>
+<div id="summary">running…</div>
+<div id="failures"></div>
+<pre id="results"></pre>
+<iframe id="frame" src="about:blank"></iframe>
+
+<script>
+(function () {
+  'use strict';
+
+  var lines = [];
+  var pass = 0, fail = 0;
+
+  function ok(name, condition, detail) {
+    if (condition) { pass++; lines.push('[PASS] ' + name); }
+    else { fail++; lines.push('[FAIL] ' + name + (detail ? '  → ' + detail : '')); }
+  }
+  function eq(name, actual, expected) {
+    var a = JSON.stringify(actual), e = JSON.stringify(expected);
+    ok(name, a === e, 'got ' + a + ' want ' + e);
+  }
+  function section(t) { lines.push(''); lines.push('== ' + t + ' =='); }
+
+  function report() {
+    var failLines = lines.filter(function (l) { return l.indexOf('[FAIL]') === 0; });
+    var s = document.getElementById('summary');
+    s.className = fail === 0 ? 'ok' : 'bad';
+    s.textContent = (fail === 0 ? '全部通過：' : '有失敗：') + pass + ' 項通過 / ' + fail + ' 項失敗';
+    document.getElementById('failures').textContent = failLines.join('\n');
+    document.title = fail === 0 ? 'APPTEST-OK' : 'APPTEST-FAIL';
+    document.getElementById('results').textContent = lines.join('\n');
+  }
+
+  function waitFor(fn, timeout, label) {
+    return new Promise(function (resolve, reject) {
+      var t0 = Date.now();
+      (function poll() {
+        var v = false;
+        try { v = fn(); } catch (e) { v = false; }
+        if (v) return resolve(v);
+        if (Date.now() - t0 > (timeout || 5000)) return reject(new Error('逾時：' + label));
+        setTimeout(poll, 40);
+      })();
+    });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  /* 獨立 CRC32：位元運算實作，刻意不查表，與 zip.js 的表查法互為對照 */
+  function crc32Bitwise(bytes) {
+    var crc = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (var k = 0; k < 8; k++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xEDB88320) : (crc >>> 1);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  /* 獨立 ZIP 讀取器：驗證 App 實際產出的壓縮檔結構 */
+  function parseZip(bytes) {
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var eocd = -1;
+    for (var i = bytes.length - 22; i >= 0; i--) {
+      if (view.getUint32(i, true) === 0x06054B50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('找不到 ZIP 結尾記錄 (EOCD)');
+
+    var count = view.getUint16(eocd + 10, true);
+    var cdOffset = view.getUint32(eocd + 16, true);
+    var out = [];
+    var p = cdOffset;
+
+    for (var n = 0; n < count; n++) {
+      if (view.getUint32(p, true) !== 0x02014B50) throw new Error('中央目錄簽章錯誤');
+      var method = view.getUint16(p + 10, true);
+      var crc = view.getUint32(p + 16, true);
+      var size = view.getUint32(p + 24, true);
+      var nameLen = view.getUint16(p + 28, true);
+      var extraLen = view.getUint16(p + 30, true);
+      var commentLen = view.getUint16(p + 32, true);
+      var localOffset = view.getUint32(p + 42, true);
+      var name = new TextDecoder('utf-8').decode(bytes.subarray(p + 46, p + 46 + nameLen));
+
+      if (view.getUint32(localOffset, true) !== 0x04034B50) throw new Error('本機標頭簽章錯誤：' + name);
+      var lNameLen = view.getUint16(localOffset + 26, true);
+      var lExtraLen = view.getUint16(localOffset + 28, true);
+      var dataStart = localOffset + 30 + lNameLen + lExtraLen;
+
+      out.push({
+        name: name, method: method, crc: crc, size: size,
+        data: bytes.subarray(dataStart, dataStart + size)
+      });
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return out;
+  }
+
+  /* 直接讀 PNG 的 IHDR 取得尺寸，不依賴任何影像解碼 */
+  function pngSize(bytes) {
+    var sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    for (var i = 0; i < 8; i++) if (bytes[i] !== sig[i]) throw new Error('PNG 簽章錯誤');
+    if (String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]) !== 'IHDR') throw new Error('缺少 IHDR');
+    var v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { width: v.getUint32(16), height: v.getUint32(20) };
+  }
+
+  /* 直接解析 WEBP 的 RIFF 容器取得尺寸，不依賴任何影像解碼。
+     三種區塊都要處理，否則瀏覽器改採有損／無損／含 alpha 的編碼方式時會誤判。 */
+  function webpSize(bytes) {
+    function tag(o) {
+      return String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+    }
+    if (bytes.length < 30) throw new Error('WEBP 檔案過短');
+    if (tag(0) !== 'RIFF' || tag(8) !== 'WEBP') throw new Error('WEBP 容器簽章錯誤');
+
+    var v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var chunk = tag(12);
+
+    if (chunk === 'VP8 ') {                       // 有損
+      if (bytes[23] !== 0x9D || bytes[24] !== 0x01 || bytes[25] !== 0x2A) {
+        throw new Error('VP8 同步碼錯誤');
+      }
+      return { chunk: chunk, width: v.getUint16(26, true) & 0x3FFF, height: v.getUint16(28, true) & 0x3FFF };
+    }
+    if (chunk === 'VP8L') {                       // 無損
+      if (bytes[20] !== 0x2F) throw new Error('VP8L 簽章錯誤');
+      var bits = v.getUint32(21, true);
+      return { chunk: chunk, width: (bits & 0x3FFF) + 1, height: ((bits >>> 14) & 0x3FFF) + 1 };
+    }
+    if (chunk === 'VP8X') {                       // 擴充（含 alpha／動畫）
+      var w = bytes[24] | (bytes[25] << 8) | (bytes[26] << 16);
+      var h = bytes[27] | (bytes[28] << 8) | (bytes[29] << 16);
+      return { chunk: chunk, width: w + 1, height: h + 1 };
+    }
+    throw new Error('未知的 WEBP 區塊：' + chunk);
+  }
+
+  /* ---------------- 受測應用程式的存取器 ---------------- */
+  var frame = document.getElementById('frame');
+  var w, d;
+  var normalItem;
+
+  function items() { return w.QRStudio.state.items; }
+  function opts() { return w.QRStudio.state.options; }
+  function cards() { return Array.prototype.slice.call(d.querySelectorAll('#outputGrid .card')); }
+  function drawnCards() { return cards().filter(function (c) { return c.__drawn === true; }); }
+  function encodedCount() { return items().filter(function (i) { return !!i.qr; }).length; }
+  function symbolCount1D() { return items().filter(function (i) { return !!i.symbol; }).length; }
+
+  /**
+   * 讀回「剛存進存檔資料夾」的檔案。
+   *
+   * 存檔位置現在是使用者的標準 Downloads（%USERPROFILE%\Downloads），
+   * 位於專案之外，因此不能用一般靜態路徑（/Downloads/xxx）讀取，
+   * 必須走 serve.cjs 的 GET /__saved/<檔名> 端點。
+   */
+  function savedUrlBase() {
+    return '/__saved/';
+  }
+
+  function seedInput(text) {
+    d.getElementById('input').value = text;
+    d.getElementById('input').dispatchEvent(new w.Event('input', { bubbles: true }));
+  }
+  function setOption(id, value) {
+    var el = d.getElementById(id);
+    el.value = value;
+    el.dispatchEvent(new w.Event('input', { bubbles: true }));
+  }
+
+  /* ---------------- 測試步驟 ---------------- */
+
+  function stepBoot() {
+    section('啟動與初始狀態');
+    ok('iframe 內有 QRStudio 介面', !!(w && w.QRStudio));
+    ok('iframe 內有 QRKit', !!(w && w.QRKit));
+    ok('iframe 內有 QRTools', !!(w && w.QRTools));
+    ok('iframe 內有 ZipWriter', !!(w && w.ZipWriter));
+
+    eq('初始項目數為 0', items().length, 0);
+    eq('初始空狀態可見', d.getElementById('emptyState').hidden, false);
+    eq('初始進度列隱藏', d.getElementById('progress').hidden, true);
+    eq('初始拖放遮罩隱藏', d.getElementById('dropzone').hidden, true);
+    eq('格式清單 10 個選項', d.querySelectorAll('.fmt').length, 10);
+    // 已實作的格式：UPC-A / UPC-E / EAN-13 / Code 128 / QR Code / Data Matrix / PDF417
+    eq('可用格式數為 7（UPC-A / UPC-E / EAN-13 / Code 128 / QR Code / Data Matrix / PDF417）',
+       d.querySelectorAll('.fmt:not([disabled])').length, 7);
+    eq('停用格式數為 3（GS1-14 / EAN-8 / Aztec Code）',
+       d.querySelectorAll('.fmt[disabled]').length, 3);
+    eq('新格式的按鈕都存在且可用', [
+      !!d.querySelector('.fmt[data-format="upca"]'),
+      !!d.querySelector('.fmt[data-format="upce"]:not([disabled])'),
+      !!d.querySelector('.fmt[data-format="datamatrix"]:not([disabled])'),
+      !!d.querySelector('.fmt[data-format="pdf417"]:not([disabled])')
+    ], [true, true, true, true]);
+    eq('尚未實作的格式按鈕是停用的', [
+      !d.querySelector('.fmt[data-format="aztec"]:not([disabled])'),
+      !d.querySelector('.fmt[data-format="ean8"]:not([disabled])'),
+      !d.querySelector('.fmt[data-format="gs114"]:not([disabled])')
+    ], [true, true, true]);
+    eq('目前選取的格式只有 1 個', d.querySelectorAll('.fmt.is-active').length, 1);
+
+    // --- 品牌與文案（這是使用者明確要求的內容，見 DEVELOPMENT.md §1）---
+    section('品牌、文案與預設狀態');
+    ok('頁面標題含品牌名稱', /Huhtamaki HK \(WMS-Barcode\)/.test(d.title), d.title);
+    eq('頁首主標題為 Huhtamaki HK (WMS-Barcode)',
+       d.querySelector('.topbar h1').firstChild.textContent.trim(), 'Huhtamaki HK (WMS-Barcode)');
+
+    var subtitle = d.querySelector('.topbar h1 span').textContent;
+    ok('副標題為「批次二維碼產生器」', /批次二維碼產生器/.test(subtitle), subtitle);
+    ok('副標題含維修聯絡電話', /62080195/.test(subtitle), subtitle);
+    ok('副標題含聯絡人', /Wilson Ho/.test(subtitle), subtitle);
+
+    eq('輸入區標題為「輸入條碼內容（每行一筆）」',
+       d.querySelector('.work__head h2').textContent.trim(), '輸入條碼內容（每行一筆）');
+
+    var inputEl = d.getElementById('input');
+    eq('輸入框沒有預設文字（無 placeholder）', inputEl.getAttribute('placeholder'), null);
+    eq('輸入框初始為完全空白', inputEl.value, '');
+
+    // --- 主要動作按鈕為藍色系（原本是紅紫漸層）---
+    var grad = w.getComputedStyle(d.documentElement).getPropertyValue('--accent-grad');
+    ok('主要動作用色為藍色系', /#2563eb|#1e40af|#3b82f6/.test(grad), grad.trim());
+    ok('主要動作用色不含原本的紅紫色', !/#e11d48|#7c3aed|#4338ca/i.test(grad), grad.trim());
+
+    // --- 窄螢幕時維修電話仍必須可見（曾用 display:none 隱藏副標題）---
+    frame.style.width = '700px';
+    var narrowDisplay = w.getComputedStyle(d.querySelector('.topbar h1 span')).display;
+    var narrowVisible = d.querySelector('.topbar h1 span').getBoundingClientRect().width > 0;
+    ok('窄螢幕時副標題沒有被隱藏', narrowDisplay !== 'none' && narrowVisible,
+       'display=' + narrowDisplay);
+    frame.style.width = '1200px';
+    ok('恢復寬螢幕後版面正常', d.querySelector('.topbar h1 span').getBoundingClientRect().width > 0);
+  }
+
+  function stepInputEncodeDraw() {
+    section('輸入 → 編碼 → 繪製');
+    seedInput([
+      'huh*FL901\t產品標籤 A-01',
+      'huh*FL902\t產品標籤 A-02',
+      'https://example.com/商品/12345\t商品連結',
+      '測試中文內容 😀\t中文與表情符號',
+      'SKU-2024-0001'
+    ].join('\n'));
+
+    return waitFor(function () {
+      return items().length === 5 && encodedCount() === 5;
+    }, 8000, '5 筆編碼完成').then(function () {
+      eq('項目數 = 5', items().length, 5);
+      eq('全部編碼成功', encodedCount(), 5);
+      eq('輸出計數徽章 = 5', d.getElementById('countBadge').textContent, '5');
+      eq('卡片數 = 5', cards().length, 5);
+      ok('第一筆版本 >= 1', items()[0].version >= 1, 'version=' + items()[0].version);
+      ok('中文 + Emoji 可編碼', !!items()[3].qr);
+      ok('中繼資訊有版本與模組數', /版本/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+
+      w.QRStudio.enqueueVisibleCards();
+      return waitFor(function () { return drawnCards().length === 5; }, 6000, '5 張卡片完成繪製');
+    }).then(function () {
+      eq('已繪製卡片數 = 5', drawnCards().length, 5);
+
+      var cv = cards()[0].querySelector('canvas');
+      ok('canvas 有實際尺寸', cv.width > 20 && cv.height > 20, cv.width + 'x' + cv.height);
+      ok('canvas 有設定 CSS 寬度', /px$/.test(cv.style.width), 'style.width=' + cv.style.width);
+
+      // 抽樣 40 個模組，比對畫素與模組矩陣是否一致
+      var item = items()[0];
+      var ctx = cv.getContext('2d');
+      var img = ctx.getImageData(0, 0, cv.width, cv.height).data;
+      var scale = cv.width / opts().width;
+      var layout = w.QRKit.computeLayout(item.moduleCount, {
+        width: opts().width, height: opts().height,
+        marginMode: opts().marginMode, marginPx: opts().marginPx,
+        marginModules: opts().marginModules, showText: false
+      }, scale);
+
+      var mismatch = 0;
+      for (var s = 0; s < 40; s++) {
+        var row = (s * 7) % item.moduleCount;
+        var col = (s * 13 + 3) % item.moduleCount;
+        var cx = Math.floor((layout.ex[col] + layout.ex[col + 1]) / 2);
+        var cy = Math.floor((layout.ey[row] + layout.ey[row + 1]) / 2);
+        if ((img[(cy * cv.width + cx) * 4] < 128) !== item.qr.isDark(row, col)) mismatch++;
+      }
+      eq('算繪 40 個抽樣模組與矩陣一致', mismatch, 0);
+
+      var cap = cards()[0].querySelector('.card__caption');
+      eq('卡片顯示文字正確', cap ? cap.textContent : null, '產品標籤 A-01');
+      var second = cards()[1].querySelector('.card__caption');
+      eq('第二張卡片顯示文字正確', second ? second.textContent : null, '產品標籤 A-02');
+    });
+  }
+
+  function stepOverflow() {
+    section('容量溢出處理');
+    seedInput('A'.repeat(4000) + '\n正常值');
+
+    return waitFor(function () {
+      return items().length === 2 && encodedCount() >= 1;
+    }, 8000, '溢出案例處理完成').then(function () {
+      ok('過長資料被標記為錯誤', !!items()[0].error, 'error=' + items()[0].error);
+      ok('錯誤訊息可讀', /容量|過長/.test(items()[0].error || ''), items()[0].error);
+      ok('同一批的正常資料仍成功編碼', !!items()[1].qr);
+      ok('錯誤卡片套用 card--error 樣式', !!d.querySelector('#outputGrid .card--error'));
+      ok('中繼資訊提示失敗筆數', /失敗/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+    });
+  }
+
+  function stepCsvImport() {
+    section('CSV 匯入（拖放 → 對話框 → 取代並匯入）');
+
+    var csv = [
+      'value,caption',
+      'huh*FL901,產品標籤 A-01',
+      'huh*FL902,"含,逗號的說明"',
+      'https://example.com/商品/999,商品連結'
+    ].join('\n');
+
+    var file = new w.File([csv], 'products.csv', { type: 'text/csv' });
+    var dt = new w.DataTransfer();
+    dt.items.add(file);
+    d.querySelector('.work__editor').dispatchEvent(
+      new w.DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+    );
+
+    return waitFor(function () { return d.getElementById('dlgCsv').open === true; }, 5000, 'CSV 對話框開啟')
+      .then(function () {
+        ok('對話框已開啟', d.getElementById('dlgCsv').open);
+        eq('顯示檔名', d.getElementById('csvFileName').textContent, 'products.csv');
+        eq('自動判定第一列為標題', d.getElementById('csvHeader').checked, true);
+        eq('統計文字正確', d.getElementById('csvStats').textContent, '共 4 列，將匯入 3 筆條碼。');
+        eq('預覽表格 4 列', d.querySelectorAll('#csvPreview tbody tr').length, 4);
+
+        var cells = d.querySelectorAll('#csvPreview tbody tr')[2].querySelectorAll('td');
+        eq('含逗號的引號欄位解析正確', cells[1].textContent, '含,逗號的說明');
+
+        d.getElementById('csvReplace').click();
+        return waitFor(function () { return items().length === 3 && encodedCount() === 3; }, 8000, '匯入後編碼完成');
+      })
+      .then(function () {
+        eq('匯入後項目數 = 3', items().length, 3);
+        eq('第一筆內容正確', items()[0].value, 'huh*FL901');
+        eq('第一筆顯示文字正確', items()[0].displayText, '產品標籤 A-01');
+        eq('對話框已關閉', d.getElementById('dlgCsv').open, false);
+        eq('輸入框已更新為 3 行', d.getElementById('input').value.split('\n').length, 3);
+      });
+  }
+
+  function stepOptions() {
+    section('選項連動與尺寸');
+    setOption('optWidth', '480');
+
+    return waitFor(function () { return opts().width === 480; }, 4000, '寬度套用').then(function () {
+      eq('寬度 = 480', opts().width, 480);
+      eq('鎖定長寬比時高度跟隨 = 480', opts().height, 480);
+      eq('高度輸入框同步', d.getElementById('optHeight').value, '480');
+
+      d.getElementById('optLock').click();
+      eq('點擊鎖頭後解除鎖定', opts().lockAspect, false);
+
+      setOption('optHeight', '600');
+      return waitFor(function () { return opts().height === 600; }, 4000, '高度套用');
+    }).then(function () {
+      eq('解除鎖定後寬度不受影響 = 480', opts().width, 480);
+      eq('高度 = 600', opts().height, 600);
+
+      // 回到正方形，供後續下載尺寸驗證
+      d.getElementById('optLock').click();
+      setOption('optWidth', '480');
+      return waitFor(function () {
+        return opts().lockAspect === true && opts().height === 480;
+      }, 4000, '恢復鎖定與正方形');
+    }).then(function () {
+      eq('重新鎖定後為正方形 480x480', [opts().width, opts().height], [480, 480]);
+
+      // 容錯等級改變必須重新編碼
+      var ec = d.getElementById('optEc');
+      ec.value = 'H';
+      ec.dispatchEvent(new w.Event('change', { bubbles: true }));
+      return waitFor(function () { return items().length === 3 && encodedCount() === 3; }, 8000, '容錯 H 重新編碼');
+    }).then(function () {
+      eq('容錯等級已套用', opts().ec, 'H');
+      ok('重新編碼後仍有 QR', items().every(function (i) { return !!i.qr; }));
+    });
+  }
+
+  function stepDownload() {
+    section('下載管線（真實 buildEntry 輸出 → 獨立解析驗證）');
+    normalItem = items()[0];
+
+    var layout;
+    return w.QRStudio.buildEntry(normalItem, 'png', 3).then(function (entry) {
+      ok('PNG 檔名有編號與副檔名', /^\d+-.+\.png$/.test(entry.name), entry.name);
+      ok('檔名不含不合法字元', !/[\\/:*?"<>|]/.test(entry.name), entry.name);
+      // 注意：這裡必須用 iframe 自己的 Uint8Array 建構子。
+      // 跨框架（不同 realm）時，父頁的 Uint8Array 會讓 instanceof 失敗，
+      // 即使物件本身確實是 Uint8Array。
+      ok('PNG 為 Uint8Array', entry.data instanceof w.Uint8Array, Object.prototype.toString.call(entry.data));
+
+      var size = pngSize(entry.data);
+      eq('PNG 寬度 = 選項寬度 480', size.width, 480);
+
+      layout = w.QRKit.computeLayout(normalItem.moduleCount, {
+        width: 480, height: 480,
+        marginMode: opts().marginMode, marginPx: opts().marginPx,
+        marginModules: opts().marginModules,
+        showText: opts().showText, caption: normalItem.displayText
+      }, 1);
+      eq('PNG 高度 = 代碼高 + 文字帶', size.height, layout.totalHeight);
+      ok('PNG 比代碼本身高（文字已繪入圖中）', size.height > 480, size.height + ' vs 480');
+
+      return w.QRStudio.buildEntry(normalItem, 'svg', 3);
+    }).then(function (entry) {
+      ok('SVG 檔名有 .svg', /\.svg$/.test(entry.name), entry.name);
+      ok('SVG 為字串', typeof entry.data === 'string');
+      ok('SVG 開頭正確', entry.data.indexOf('<svg') === 0);
+      ok('SVG 寬度屬性 = 480', entry.data.indexOf('width="480"') !== -1);
+      ok('SVG 含文字元素', entry.data.indexOf('<text') !== -1);
+      ok('SVG 為向量（含 path）', entry.data.indexOf('<path') !== -1);
+
+      return w.QRStudio.buildEntry(normalItem, 'jpg', 3);
+    }).then(function (entry) {
+      ok('JPG 檔名有 .jpg', /\.jpg$/.test(entry.name), entry.name);
+      eq('JPG 檔頭為 FF D8', [entry.data[0], entry.data[1]], [0xFF, 0xD8]);
+      ok('JPG 有實際內容', entry.data.length > 200, entry.data.length + ' bytes');
+
+      // 單筆 WEBP（先確認能力偵測正確；Chromium 一定支援）
+      eq('WebP 能力偵測回報支援', w.QRStudio.state.webpSupported, true);
+      eq('WebP 選項仍存在', !!d.querySelector('#optFormat option[value="webp"]'), true);
+      return w.QRStudio.buildEntry(normalItem, 'webp', 3);
+    }).then(function (entry) {
+      ok('WEBP 檔名有 .webp', /\.webp$/.test(entry.name), entry.name);
+      ok('WEBP 為 Uint8Array', entry.data instanceof w.Uint8Array,
+         Object.prototype.toString.call(entry.data));
+      eq('WEBP 容器簽章為 RIFF/WEBP',
+         [String.fromCharCode(entry.data[0], entry.data[1], entry.data[2], entry.data[3]),
+          String.fromCharCode(entry.data[8], entry.data[9], entry.data[10], entry.data[11])],
+         ['RIFF', 'WEBP']);
+
+      var wsz = webpSize(entry.data);
+      eq('WEBP 寬度 = 選項寬度 480', wsz.width, 480);
+      eq('WEBP 高度 = 代碼高 + 文字帶', wsz.height, layout.totalHeight);
+      ok('WEBP 有實際內容', entry.data.length > 200, entry.data.length + ' bytes');
+
+      // 批次 WEBP
+      return Promise.all(items().map(function (it) {
+        return w.QRStudio.buildEntry(it, 'webp', 3);
+      }));
+    }).then(function (list) {
+      eq('批次輸出全部為 .webp',
+         list.every(function (e) { return /\.webp$/.test(e.name); }), true);
+      list.forEach(function (e, i) {
+        eq('批次第 ' + (i + 1) + ' 筆是合法 WEBP 且寬度 480', webpSize(e.data).width, 480);
+      });
+
+      return w.ZipWriter.createZip(list).arrayBuffer().then(function (buf) {
+        return { bytes: new Uint8Array(buf), list: list };
+      });
+    }).then(function (webpPack) {
+      // 用獨立 ZIP 讀取器驗證「批次打包後的 .webp 成員」
+      var webpEntries = parseZip(webpPack.bytes);
+      eq('WEBP ZIP 成員數 = 3', webpEntries.length, 3);
+      eq('WEBP ZIP 成員名稱與清單相符',
+         webpEntries.map(function (e) { return e.name; }),
+         webpPack.list.map(function (e) { return e.name; }));
+      eq('WEBP ZIP 全部使用 STORE 模式',
+         webpEntries.every(function (e) { return e.method === 0; }), true);
+      webpEntries.forEach(function (e, i) {
+        ok('WEBP ZIP 第 ' + (i + 1) + ' 個成員副檔名為 .webp', /\.webp$/.test(e.name), e.name);
+        eq('WEBP ZIP 第 ' + (i + 1) + ' 個成員是合法 WEBP 且寬度 480', webpSize(e.data).width, 480);
+      });
+      eq('WEBP ZIP 每個成員的 CRC32 與獨立位元運算實作相符',
+         webpEntries.every(function (e) { return crc32Bitwise(e.data) === e.crc; }), true);
+
+      // 既有 PNG 批次打包（回歸）
+      return Promise.all(items().map(function (it) {
+        return w.QRStudio.buildEntry(it, 'png', 3);
+      }));
+    }).then(function (list) {
+      return w.ZipWriter.createZip(list).arrayBuffer().then(function (buf) {
+        return { bytes: new Uint8Array(buf), list: list };
+      });
+    }).then(function (pack) {
+      var entries = parseZip(pack.bytes);
+      eq('ZIP 成員數 = 3', entries.length, 3);
+      eq('ZIP 成員名稱與輸入清單相符',
+         entries.map(function (e) { return e.name; }),
+         pack.list.map(function (e) { return e.name; }));
+      eq('全部使用 STORE 模式', entries.every(function (e) { return e.method === 0; }), true);
+      eq('成員資料長度與中央目錄記載一致',
+         entries.map(function (e) { return e.data.length === e.size; }), [true, true, true]);
+
+      eq('每個成員的 CRC32 與獨立位元運算實作相符',
+         entries.every(function (e) { return crc32Bitwise(e.data) === e.crc; }), true);
+      eq('兩種 CRC32 實作對整包 ZIP 的結果一致',
+         crc32Bitwise(pack.bytes) === w.ZipWriter.crc32(pack.bytes), true);
+
+      // 成員內容確實是合法 PNG，尺寸符合選項
+      entries.forEach(function (e, i) {
+        eq('ZIP 內第 ' + (i + 1) + ' 個成員是合法 PNG 且寬度 480', pngSize(e.data).width, 480);
+      });
+    });
+  }
+
+  function stepBarcode1D() {
+    section('一維條碼：EAN-13 與 Code 128');
+
+    function symbolCount() {
+      return items().filter(function (i) { return !!i.symbol; }).length;
+    }
+    function clickFormat(key) {
+      var btn = d.querySelector('.fmt[data-format="' + key + '"]');
+      btn.click();
+      return waitFor(function () { return w.QRStudio.state.format === key; }, 4000, '切換到 ' + key);
+    }
+
+    // --- 切換到 EAN-13 ---
+    return clickFormat('ean13').then(function () {
+      eq('格式已切換為 ean13', w.QRStudio.state.format, 'ean13');
+      eq('EAN-13 按鈕標記為使用中',
+         d.querySelector('.fmt[data-format="ean13"]').classList.contains('is-active'), true);
+      eq('QR Code 按鈕不再標記為使用中',
+         d.querySelector('.fmt[data-format="qrcode"]').classList.contains('is-active'), false);
+      eq('容錯等級在一維格式下被停用', d.getElementById('optEc').disabled, true);
+      ok('有說明容錯等級為何停用', !d.getElementById('ecHint').hidden);
+
+      seedInput([
+        '590123412345',      // 12 位：自動補檢查碼
+        '4006381333931',     // 13 位：檢查碼正確
+        'ABC123456789',      // 不合法：含字母
+        '5901234123458'      // 不合法：檢查碼錯誤
+      ].join('\n'));
+
+      return waitFor(function () {
+        return items().length === 4 && symbolCount() === 2;
+      }, 8000, 'EAN-13 編碼完成');
+    }).then(function () {
+      eq('4 筆中 2 筆成功編碼', symbolCount(), 2);
+      eq('模組數為 95', items()[0].symbol.modules, 95);
+      eq('12 位輸入自動補上檢查碼（顯示 13 位）', items()[0].displayText, '5901234123457');
+      eq('13 位輸入原樣顯示', items()[1].displayText, '4006381333931');
+      ok('含字母的輸入被標記錯誤', /只能使用數字/.test(items()[2].error || ''), items()[2].error);
+      ok('檢查碼錯誤被標記', /檢查碼/.test(items()[3].error || ''), items()[3].error);
+      eq('錯誤卡片數 = 2', d.querySelectorAll('#outputGrid .card--error').length, 2);
+      ok('中繼資訊顯示格式名稱', /EAN-13/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+
+      w.QRStudio.drawAllCards();
+
+      // 抽樣比對畫素與 bits
+      var card = d.querySelectorAll('#outputGrid .card')[0];
+      var cv = card.querySelector('canvas');
+      ok('EAN-13 canvas 已繪製', cv.width > 20, cv.width + 'x' + cv.height);
+
+      var item = items()[0];
+      var scale = cv.width / w.QRStudio.state.options.width;
+      var layout = w.Barcode1D.computeLayout(item.symbol, {
+        width: w.QRStudio.state.options.width,
+        height: w.QRStudio.state.options.height,
+        marginMode: w.QRStudio.state.options.marginMode,
+        marginPx: w.QRStudio.state.options.marginPx,
+        showText: false
+      }, scale);
+      var img = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+      var mismatch = 0;
+      for (var s = 0; s < 40; s++) {
+        var idx = Math.floor(s * item.symbol.modules / 40);
+        var cx = Math.floor((layout.edges[idx] + layout.edges[idx + 1]) / 2);
+        var cy = Math.floor(layout.H / 2);
+        if ((img[(cy * cv.width + cx) * 4] < 128) !== (item.symbol.bits[idx] === '1')) mismatch++;
+      }
+      eq('EAN-13 算繪：40 個抽樣模組與 bits 一致', mismatch, 0);
+      eq('EAN-13 卡片顯示文字為 13 位數字',
+         card.querySelector('.card__caption').textContent, '5901234123457');
+
+      // --- 切換到 Code 128 ---
+      return clickFormat('code128');
+    }).then(function () {
+      eq('格式已切換為 code128', w.QRStudio.state.format, 'code128');
+      seedInput(['HUH*FL901', '1234567890', 'SKU-2024-0001'].join('\n'));
+
+      return waitFor(function () {
+        return items().length === 3 && symbolCount() === 3;
+      }, 8000, 'Code 128 編碼完成');
+    }).then(function () {
+      eq('Code 128 三筆全部編碼成功', symbolCount(), 3);
+      var sym = items()[0].symbol;
+      eq('長度符合 11n + 13', (sym.bits.length - 13) % 11, 0);
+      eq('結束符號為標準樣式', sym.bits.slice(-13), '1100011101011');
+      eq('顯示文字等於輸入', items()[0].displayText, 'HUH*FL901');
+      ok('中繼資訊顯示 Code 128', /Code 128/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+
+      // 從 QR（二維）切到 Code 128（一維）屬於「種類改變」，
+      // 因此尺寸會被換成一維的預設值 500 × 200（並解除長寬鎖定）。
+      // 這是使用者的明確需求，不是副作用。
+      eq('一維預設尺寸為 500 × 200', [opts().width, opts().height], [500, 200]);
+      eq('切到一維時解除長寬鎖定', opts().lockAspect, false);
+
+      // --- 下載管線（一維） ---
+      return w.QRStudio.buildEntry(items()[0], 'png', 3);
+    }).then(function (entry) {
+      ok('一維 PNG 檔名正確', /\.png$/.test(entry.name), entry.name);
+      var size = pngSize(entry.data);
+      eq('一維 PNG 寬度等於選項寬度 500', size.width, 500);
+      eq('一維 PNG 高度為 200 + 文字帶', size.height, 200 + Math.round(Math.max(9, Math.round(200 * 0.058)) * 1.8));
+      return w.QRStudio.buildEntry(items()[0], 'svg', 3);
+    }).then(function (entry) {
+      ok('一維 SVG 開頭正確', entry.data.indexOf('<svg') === 0);
+      ok('一維 SVG 含條紋 path', entry.data.indexOf('<path') !== -1);
+      ok('一維 SVG 寬度屬性 500', entry.data.indexOf('width="500"') !== -1);
+
+      // --- 切回 QR Code：確認原本的功能沒有被破壞 ---
+      return clickFormat('qrcode');
+    }).then(function () {
+      eq('格式已切回 qrcode', w.QRStudio.state.format, 'qrcode');
+      eq('容錯等級重新啟用', d.getElementById('optEc').disabled, false);
+      seedInput(['huh*FL901\t產品 A', 'huh*FL902'].join('\n'));
+      return waitFor(function () {
+        return items().length === 2 && encodedCount() === 2;
+      }, 8000, '切回 QR 後編碼完成');
+    }).then(function () {
+      eq('切回 QR 後仍能編碼', encodedCount(), 2);
+      ok('QR 項目有 qr 物件', !!items()[0].qr);
+      ok('QR 項目沒有 1D symbol', !items()[0].symbol);
+      ok('中繼資訊回到版本資訊', /版本/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+    });
+  }
+
+  /**
+   * 走「使用者真正按的那顆按鈕」：downloadAll()。
+   *
+   * 這個步驟是為了補一個實際發生過的漏洞：先前只測了 buildEntry（單筆產生），
+   * 沒測 downloadAll，而 downloadAll 內部是用 item.qr 判斷「有沒有編碼成功」，
+   * 一維條碼的結果放在 item.symbol，於是按「下載全部」會說「沒有可下載的項目」。
+   */
+  function stepDownloadAllPath() {
+    section('「下載全部」的實際路徑（一維條碼迴歸測試）');
+
+    function waitSaved() {
+      // 同時等「檔案產生」與「錯誤提示」——取先出現的那個。
+      // 若 downloadAll() 判定沒有可下載的項目而提早返回，畫面會立刻出現
+      // 一則錯誤 toast；直接把它當成失敗原因，比等到逾時有用得多。
+      return waitFor(function () {
+        if (w.QRStudio.state.lastSaved) return 'saved';
+        if (d.querySelector('.toast--err')) return 'error';
+        return false;
+      }, 25000, '存檔完成').then(function (what) {
+        if (what === 'error') {
+          throw new Error('按下「下載全部」後沒有產生檔案，畫面顯示：' +
+                          d.querySelector('.toast--err').textContent);
+        }
+      });
+    }
+    function resetSaved() { w.QRStudio.state.lastSaved = null; }
+    function fetchSaved(name) {
+      return fetch(savedUrlBase() + encodeURIComponent(name), { cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status + '（' + savedUrlBase() + name + '）');
+          return r.arrayBuffer();
+        })
+        .then(function (buf) { return new Uint8Array(buf); });
+    }
+
+    eq('讀回存檔走 /__saved/ 端點', savedUrlBase(), '/__saved/');
+
+    // --- 單筆 EAN-13：應直接產生圖片檔 ---
+    return Promise.resolve().then(function () {
+      w.QRStudio.setFormat('ean13');
+      seedInput('590123412345\t__apptest__單筆');
+      return waitFor(function () { return items().length === 1 && symbolCount1D() === 1; }, 8000, 'EAN-13 單筆編碼');
+    }).then(function () {
+      resetSaved();
+      w.QRStudio.downloadAll();
+      return waitSaved();
+    }).then(function () {
+      var saved = w.QRStudio.state.lastSaved;
+      ok('單筆 EAN-13：有產出檔案', !!saved, JSON.stringify(saved));
+      ok('單筆 EAN-13：檔名為 .png', /\.png$/.test(saved.name), saved.name);
+      ok('單筆 EAN-13：不是走瀏覽器下載的退路', !saved.fallback, JSON.stringify(saved));
+      return fetchSaved(saved.name).then(function (bytes) {
+        var size = pngSize(bytes);
+        eq('單筆 EAN-13：產出的檔案是合法 PNG 且寬度正確', size.width, w.QRStudio.state.options.width);
+      });
+    })
+
+    // --- 多筆 EAN-13：應打包成 ZIP ---
+    .then(function () {
+      seedInput([
+        '590123412345\t__apptest__A',
+        '400638133393\t__apptest__B',
+        '978020137962\t__apptest__C'
+      ].join('\n'));
+      return waitFor(function () { return items().length === 3 && symbolCount1D() === 3; }, 8000, 'EAN-13 三筆編碼');
+    }).then(function () {
+      resetSaved();
+      w.QRStudio.downloadAll();
+      return waitSaved();
+    }).then(function () {
+      var saved = w.QRStudio.state.lastSaved;
+      ok('多筆 EAN-13：有產出檔案', !!saved, JSON.stringify(saved));
+      ok('多筆 EAN-13：檔名為 .zip', /\.zip$/.test(saved.name), saved.name);
+      return fetchSaved(saved.name).then(function (bytes) {
+        eq('多筆 EAN-13：產出的 ZIP 簽章正確',
+           [bytes[0], bytes[1], bytes[2], bytes[3]], [0x50, 0x4B, 0x03, 0x04]);
+        var entries = parseZip(bytes);
+        eq('多筆 EAN-13：ZIP 內有 3 個成員', entries.length, 3);
+        eq('多筆 EAN-13：成員都是合法 EAN-13（95 模組寬的圖）',
+           entries.every(function (e) { return pngSize(e.data).width === w.QRStudio.state.options.width; }), true);
+      });
+    })
+
+    // --- 多筆 Code 128 ---
+    .then(function () {
+      w.QRStudio.setFormat('code128');
+      seedInput(['HUH*FL901\t__apptest__X', 'SKU-2024-0001\t__apptest__Y'].join('\n'));
+      return waitFor(function () { return items().length === 2 && symbolCount1D() === 2; }, 8000, 'Code 128 兩筆編碼');
+    }).then(function () {
+      resetSaved();
+      w.QRStudio.downloadAll();
+      return waitSaved();
+    }).then(function () {
+      var saved = w.QRStudio.state.lastSaved;
+      ok('多筆 Code 128：檔名為 .zip', /\.zip$/.test(saved.name), saved.name);
+      return fetchSaved(saved.name).then(function (bytes) {
+        var entries = parseZip(bytes);
+        eq('多筆 Code 128：ZIP 內有 2 個成員', entries.length, 2);
+        eq('多筆 Code 128：成員都是合法 PNG',
+           entries.every(function (e) { return pngSize(e.data).width === w.QRStudio.state.options.width; }), true);
+      });
+    })
+
+    // --- 回到 QR：確認既有路徑沒有被影響 ---
+    .then(function () {
+      w.QRStudio.setFormat('qrcode');
+      seedInput(['huh*FL901\t__apptest__Q1', 'huh*FL902\t__apptest__Q2'].join('\n'));
+      return waitFor(function () { return items().length === 2 && encodedCount() === 2; }, 8000, 'QR 兩筆編碼');
+    }).then(function () {
+      resetSaved();
+      w.QRStudio.downloadAll();
+      return waitSaved();
+    }).then(function () {
+      var saved = w.QRStudio.state.lastSaved;
+      ok('QR 的「下載全部」仍然正常（迴歸）', /\.zip$/.test(saved.name), saved.name);
+      return fetchSaved(saved.name).then(function (bytes) {
+        eq('QR 的 ZIP 內有 2 個成員', parseZip(bytes).length, 2);
+      });
+    });
+  }
+
+  function stepLocalSave() {
+    section('直接存檔到使用者的 Downloads（本機伺服器）');
+
+    var local = w.QRStudio.state.localSave;
+    ok('偵測到本機存檔端點', !!local, JSON.stringify(local));
+    ok('畫面有顯示存檔位置元素', !!d.getElementById('saveTarget'));
+
+    if (!local) {
+      lines.push('  （未偵測到本機伺服器，略過直接存檔的往返測試）');
+      return Promise.resolve();
+    }
+
+    // 存檔資料夾由伺服器決定：預設是使用者的標準 Downloads
+    // （%USERPROFILE%\Downloads），可用 --download-dir 或環境變數覆寫。
+    // 因此這裡不寫死資料夾名稱，只驗證「是絕對路徑」「確實存在」
+    // 以及「畫面上的存檔提示有顯示這個路徑」。
+    var dirIsAbsolute = /^[A-Za-z]:[\\/]/.test(local.downloadDir) || local.downloadDir[0] === '/';
+    ok('存檔資料夾是絕對路徑', dirIsAbsolute, local.downloadDir);
+    ok('存檔提示有顯示實際路徑',
+       d.getElementById('saveTarget').textContent.indexOf(local.downloadDir) !== -1,
+       d.getElementById('saveTarget').textContent);
+
+    // 直接向伺服器問 /__status，確認它回報的資料夾與頁面拿到的一致（端點真的有回應）
+    return fetch('/__status', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (status) {
+        eq('/__status 回報的存檔資料夾與頁面一致', status.downloadDir, local.downloadDir);
+        ok('/__status 回報主頁檔名', /\.html$/.test(String(status.appPage)), status.appPage);
+        ok('存檔資料夾確實存在（可寫入）', typeof status.canSave === 'boolean' && status.canSave,
+           JSON.stringify(status));
+
+        // 真正寫入一次，再用 /__saved/ 端點讀回來比對內容（端到端往返）
+        var probeName = '__apptest_probe__.txt';
+        var payload = 'probe-' + Date.now();
+
+        return w.QRStudio.persistFile(new Blob([payload], { type: 'text/plain' }), probeName)
+          .then(function (info) {
+            ok('存檔回傳成功', !!(info && info.ok), JSON.stringify(info));
+            if (!info) return null;
+            ok('回傳訊息含檔名', /probe/.test(info.name), info.name);
+            ok('回傳路徑是絕對路徑',
+               /^[A-Za-z]:[\\/]/.test(String(info.path)) || String(info.path)[0] === '/', info.path);
+            ok('回傳路徑位於存檔資料夾內',
+               String(info.path).indexOf(local.downloadDir) === 0, info.path);
+
+            return fetch(savedUrlBase() + encodeURIComponent(info.name), { cache: 'no-store' })
+              .then(function (r) { return r.ok ? r.text() : ('HTTP ' + r.status); })
+              .then(function (text) {
+                eq('用 /__saved/ 讀回的內容與寫入完全相同', text, payload);
+              });
+          });
+      });
+  }
+
+  /**
+   * 切換格式時的尺寸預設（本次需求的核心）。
+   *   一維 → 500 × 200、解除長寬鎖定
+   *   二維 → 300 × 300、恢復長寬鎖定
+   * 只有「種類改變」才重設；同一種類內互換（EAN-13 → UPC-A）必須保留使用者調過的尺寸。
+   * 「回復預設選項」也要依目前格式種類套用對應尺寸。
+   */
+  function stepSizePresets() {
+    section('切換格式的尺寸預設（一維 500×200 / 二維 300×300）');
+
+    function lockState() {
+      var btn = d.getElementById('optLock');
+      return {
+        isOn: btn.classList.contains('is-on'),
+        pressed: btn.getAttribute('aria-pressed'),
+        html: btn.innerHTML
+      };
+    }
+    function sizes() { return [opts().width, opts().height, opts().lockAspect]; }
+
+    function clickFormat(key) {
+      var btn = d.querySelector('.fmt[data-format="' + key + '"]');
+      btn.click();
+      return waitFor(function () { return w.QRStudio.state.format === key; }, 4000, '切換到 ' + key);
+    }
+
+    eq('SIZE_PRESETS：一維為 500×200 且不鎖定',
+       w.QRStudio.SIZE_PRESETS['1d'], { width: 500, height: 200, lockAspect: false });
+    eq('SIZE_PRESETS：二維為 300×300 且鎖定',
+       w.QRStudio.SIZE_PRESETS['2d'], { width: 300, height: 300, lockAspect: true });
+    eq('SIZE_PRESETS 已對外公開', typeof w.QRStudio.applySizePreset, 'function');
+
+    // --- 回到 QR：確認起點是二維預設 ---
+    return clickFormat('qrcode').then(function () {
+      eq('QR Code 的尺寸是 300×300、鎖定',
+         [sizes(), d.getElementById('optWidth').value, d.getElementById('optHeight').value],
+         [[300, 300, true], '300', '300']);
+      eq('QR Code 時鎖頭顯示為鎖定', lockState().pressed, 'true');
+      ok('QR Code 時鎖頭圖示為 i-lock', lockState().html.indexOf('#i-lock') !== -1, lockState().html);
+
+      // --- qrcode → ean13（二維 → 一維）：必須套用一維預設 ---
+      return clickFormat('ean13');
+    }).then(function () {
+      eq('qrcode → ean13：寬 500 / 高 200 / 解除鎖定', sizes(), [500, 200, false]);
+      eq('qrcode → ean13：#optWidth 欄位同步為 500', d.getElementById('optWidth').value, '500');
+      eq('qrcode → ean13：#optHeight 欄位同步為 200', d.getElementById('optHeight').value, '200');
+      eq('qrcode → ean13：鎖頭 aria-pressed 變成 false', lockState().pressed, 'false');
+      eq('qrcode → ean13：鎖頭移除 is-on 樣式', lockState().isOn, false);
+      ok('qrcode → ean13：鎖頭圖示變成 i-unlock',
+         lockState().html.indexOf('#i-unlock') !== -1, lockState().html);
+      eq('qrcode → ean13：容錯等級被停用', d.getElementById('optEc').disabled, true);
+
+      // --- 一維 → 一維（upca）：尺寸不能被重設 ---
+      setOption('optWidth', '420');
+      return waitFor(function () { return opts().width === 420; }, 4000, '手動改成 420');
+    }).then(function () {
+      setOption('optHeight', '170');
+      return waitFor(function () { return opts().height === 170; }, 4000, '手動改成 170');
+    }).then(function () {
+      eq('手動調整後為 420×170、未鎖定', sizes(), [420, 170, false]);
+      return clickFormat('upca');
+    }).then(function () {
+      eq('ean13 → upca（同為一維）：尺寸不被重設', [opts().width, opts().height], [420, 170]);
+      eq('ean13 → upca：lockAspect 仍為 false', opts().lockAspect, false);
+      eq('ean13 → upca：#optWidth 欄位仍是 420', d.getElementById('optWidth').value, '420');
+      return clickFormat('upce');
+    }).then(function () {
+      eq('upca → upce（同為一維）：尺寸仍不被重設', [opts().width, opts().height], [420, 170]);
+      return clickFormat('code128');
+    }).then(function () {
+      eq('upce → code128（同為一維）：尺寸仍不被重設', [opts().width, opts().height], [420, 170]);
+
+      // --- 一維 → 二維（qrcode）：必須回到二維預設 ---
+      return clickFormat('qrcode');
+    }).then(function () {
+      eq('code128 → qrcode：回到 300×300、恢復鎖定', sizes(), [300, 300, true]);
+      eq('code128 → qrcode：#optWidth 欄位回到 300', d.getElementById('optWidth').value, '300');
+      eq('code128 → qrcode：#optHeight 欄位回到 300', d.getElementById('optHeight').value, '300');
+      eq('code128 → qrcode：鎖頭 aria-pressed 回到 true', lockState().pressed, 'true');
+      eq('code128 → qrcode：鎖頭恢復 is-on 樣式', lockState().isOn, true);
+      ok('code128 → qrcode：鎖頭圖示變回 i-lock',
+         lockState().html.indexOf('#i-lock') !== -1, lockState().html);
+      eq('code128 → qrcode：容錯等級重新啟用', d.getElementById('optEc').disabled, false);
+
+      // --- 二維 → 二維（datamatrix）：尺寸不能被重設 ---
+      setOption('optWidth', '360');
+      return waitFor(function () { return opts().width === 360 && opts().height === 360; }, 4000, '改成 360 正方形');
+    }).then(function () {
+      return clickFormat('datamatrix');
+    }).then(function () {
+      eq('qrcode → datamatrix（同為二維）：尺寸不被重設', [opts().width, opts().height], [360, 360]);
+      eq('qrcode → datamatrix：lockAspect 仍為 true', opts().lockAspect, true);
+      eq('datamatrix 時容錯等級被停用', d.getElementById('optEc').disabled, true);
+
+      // --- 二維（datamatrix）→ 一維 → 二維（pdf417）：兩次都要套預設 ---
+      return clickFormat('ean13');
+    }).then(function () {
+      eq('datamatrix → ean13：回到 500×200、解除鎖定', sizes(), [500, 200, false]);
+      return clickFormat('pdf417');
+    }).then(function () {
+      eq('ean13 → pdf417：回到 300×300、恢復鎖定', sizes(), [300, 300, true]);
+      eq('pdf417 仍標記為需要保持長寬比',
+         !!w.QRStudio.SUPPORTED_FORMATS.pdf417.keepAspect, true);
+      eq('pdf417 時容錯等級被停用', d.getElementById('optEc').disabled, true);
+
+      // --- 同一個格式重複切換是 no-op ---
+      var before = sizes();
+      w.QRStudio.setFormat('pdf417');
+      eq('重複切換同一格式不會改動尺寸', sizes(), before);
+
+      // --- applySizePreset 直接呼叫 ---
+      w.QRStudio.applySizePreset('1d');
+      eq('applySizePreset("1d") → 500×200 不鎖定', sizes(), [500, 200, false]);
+      w.QRStudio.applySizePreset('2d');
+      eq('applySizePreset("2d") → 300×300 鎖定', sizes(), [300, 300, true]);
+      w.QRStudio.applySizePreset('不存在的種類');
+      eq('applySizePreset(未知種類) 退回二維預設', sizes(), [300, 300, true]);
+
+      // --- 「回復預設選項」也要依目前格式種類套用尺寸 ---
+      // 目前格式是 pdf417（二維）
+      opts().width = 777;
+      opts().height = 111;
+      opts().lockAspect = false;
+      d.getElementById('btnReset').click();
+      return waitFor(function () { return opts().width === 300 && opts().height === 300; },
+                     4000, '二維格式下回復預設');
+    }).then(function () {
+      eq('二維格式下回復預設 → 300×300、鎖定', sizes(), [300, 300, true]);
+      eq('回復預設後容錯等級回到 M', opts().ec, 'M');
+      eq('回復預設後下載格式回到 png', opts().downloadFormat, 'png');
+
+      // 切到一維後再回復預設
+      return clickFormat('upca');
+    }).then(function () {
+      eq('切到 upca 後為 500×200', [opts().width, opts().height], [500, 200]);
+      opts().width = 777;
+      opts().height = 111;
+      opts().lockAspect = true;
+      d.getElementById('btnReset').click();
+      return waitFor(function () { return opts().width === 500 && opts().height === 200; },
+                     4000, '一維格式下回復預設');
+    }).then(function () {
+      eq('一維格式下回復預設 → 500×200、解除鎖定', sizes(), [500, 200, false]);
+      eq('#optWidth 欄位同步為 500', d.getElementById('optWidth').value, '500');
+      eq('#optHeight 欄位同步為 200', d.getElementById('optHeight').value, '200');
+
+      // --- 還原成後續步驟需要的狀態：QR + 480×480 ---
+      return clickFormat('qrcode');
+    }).then(function () {
+      setOption('optWidth', '480');
+      return waitFor(function () { return opts().width === 480 && opts().height === 480; },
+                     4000, '還原 480×480');
+    }).then(function () {
+      eq('已還原為 QR + 480×480 供後續步驟使用', sizes(), [480, 480, true]);
+    });
+  }
+
+  /**
+   * 新格式的整合測試：UPC-A、UPC-E、Data Matrix、PDF417。
+   * 每個格式都驗證：切換 → 編碼成功、沒有錯誤卡片、卡片 canvas 真的被繪製、
+   * symbol.format 正確、以及單筆下載的輸出檔頭（PNG / SVG）。
+   */
+  function stepNewFormats() {
+    section('新格式：UPC-A / UPC-E / Data Matrix / PDF417（編碼 → 繪製 → 下載）');
+
+    function clickFormat(key) {
+      var btn = d.querySelector('.fmt[data-format="' + key + '"]');
+      btn.click();
+      return waitFor(function () { return w.QRStudio.state.format === key; }, 4000, '切換到 ' + key);
+    }
+
+    function symbolCount() {
+      return items().filter(function (i) { return !!i.symbol; }).length;
+    }
+
+    /**
+     * @param key     格式代號
+     * @param text    測資（每行一筆）
+     * @param checks  { modules, quiet, minViable }
+     */
+    function checkFormat(key, text, checks) {
+      var lines0 = text.split('\n');
+      return clickFormat(key).then(function () {
+        eq(key + '：格式已切換', w.QRStudio.state.format, key);
+        eq(key + '：按鈕標記為使用中',
+           d.querySelector('.fmt[data-format="' + key + '"]').classList.contains('is-active'), true);
+        seedInput(text);
+        return waitFor(function () {
+          return items().length === lines0.length && symbolCount() === lines0.length;
+        }, 8000, key + ' 編碼完成');
+      }).then(function () {
+        eq(key + '：' + lines0.length + ' 筆全部編碼成功', symbolCount(), lines0.length);
+        eq(key + '：沒有錯誤卡片', d.querySelectorAll('#outputGrid .card--error').length, 0);
+        eq(key + '：state.items[0].symbol.format 正確', items()[0].symbol.format, key);
+
+        if (checks.modules) {
+          eq(key + '：模組數為 ' + checks.modules, items()[0].symbol.modules, checks.modules);
+        }
+        if (checks.quiet) {
+          eq(key + '：靜區正確', w.Barcode1D.QUIET_ZONES[key], checks.quiet);
+        }
+        if (checks.minViable) {
+          eq(key + '：最小可行寬度', w.Barcode1D.minViableWidth(items()[0].symbol), checks.minViable);
+        }
+        if (checks.matrix) {
+          var sym = items()[0].symbol;
+          var okRect = sym.matrix.every(function (row) { return row.length === sym.matrix[0].length; });
+          eq(key + '：矩陣是合法矩形且值只有 0/1', [
+            okRect,
+            sym.matrix.every(function (row) { return row.every(function (v) { return v === 0 || v === 1; }); })
+          ], [true, true]);
+          // 「模組數」代表符號寬度：Data Matrix 用 cols，PDF417 用 moduleCols
+          //（PDF417 的 cols 是資料欄數，不是模組數）
+          eq(key + '：item.moduleCount 與符號寬度一致', items()[0].moduleCount,
+             sym.moduleCols || sym.cols);
+        }
+        if (checks.symbolFormat) {
+          eq(key + '：symbol.format 為 ' + checks.symbolFormat, items()[0].symbol.format, checks.symbolFormat);
+        }
+
+        // 卡片 canvas 必須真的被繪製過
+        w.QRStudio.drawAllCards();
+        var card = cards()[0];
+        var cv = card.querySelector('canvas');
+        ok(key + '：卡片 canvas 已實際繪製（寬 > 20）', cv.width > 20, cv.width + 'x' + cv.height);
+        ok(key + '：卡片 canvas 不為空白（有深色像素）', (function () {
+          var img = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+          for (var i = 0; i < img.length; i += 4) {
+            if (img[i] < 128 && img[i + 1] < 128 && img[i + 2] < 128) return true;
+          }
+          return false;
+        })(), 'canvas ' + cv.width + 'x' + cv.height);
+
+        // --- 單筆下載：PNG 檔頭 ---
+        return w.QRStudio.buildEntry(items()[0], 'png', 3);
+      }).then(function (entry) {
+        ok(key + '：PNG 檔名有編號與副檔名', /^\d+-.+\.png$/.test(entry.name), entry.name);
+        ok(key + '：PNG 為 Uint8Array', entry.data instanceof w.Uint8Array,
+           Object.prototype.toString.call(entry.data));
+        var size = pngSize(entry.data);
+        eq(key + '：PNG 寬度等於選項寬度', size.width, w.QRStudio.state.options.width);
+        if (checks.keepAspect) {
+          // PDF417 會保持自己的長寬比：畫布高度由寬度與模組數決定，
+          // 不會撐滿 options.height（拉伸會讓模組變成非正方形而無法掃描）。
+          var symA = items()[0].symbol;
+          var modA = w.QRStudio.moduleFor(symA.format);
+          var oA = w.QRStudio.state.options;
+          // buildEntry 用的是「含說明文字」的算繪選項，這裡要用同一組才比得準
+          var dOptsA = {
+            width: oA.width, height: oA.height,
+            marginMode: oA.marginMode, marginPx: oA.marginPx, marginModules: oA.marginModules,
+            showText: oA.showText, caption: items()[0].displayText,
+            fg: oA.fg, bg: oA.bg
+          };
+          var layoutA = modA.computeLayout(symA, dOptsA, 1);
+          eq(key + '：PNG 寬度等於選項寬度（未被縮小）', size.width, oA.width);
+          ok(key + '：PNG 高度等於符號自然高度（保持長寬比，不撐滿 options.height）',
+             size.height === layoutA.totalHeight && size.height < oA.height,
+             size.height + ' vs 自然高度 ' + layoutA.totalHeight + ' / options.height ' + oA.height);
+          var uxA = (layoutA.ex[symA.moduleCols] - layoutA.ex[0]) / symA.moduleCols;
+          var uyA = (layoutA.ey[symA.rows] - layoutA.ey[0]) / symA.rows;
+          ok(key + '：模組維持正方形（寬高差異 < 2%）',
+             size.height > 0 && Math.abs(uxA - uyA) / uxA < 0.02,
+             'unitX ' + uxA.toFixed(3) + ' / unitY ' + uyA.toFixed(3));
+        } else {
+          ok(key + '：PNG 高度足以容納條碼', size.height >= w.QRStudio.state.options.height,
+             size.height + ' vs ' + w.QRStudio.state.options.height);
+        }
+
+        // --- 單筆下載：SVG ---
+        return w.QRStudio.buildEntry(items()[0], 'svg', 3);
+      }).then(function (entry) {
+        ok(key + '：SVG 檔名有 .svg', /\.svg$/.test(entry.name), entry.name);
+        ok(key + '：SVG 為字串且開頭為 <svg', typeof entry.data === 'string' && entry.data.indexOf('<svg') === 0);
+        ok(key + '：SVG 寬度屬性等於選項寬度',
+           entry.data.indexOf('width="' + w.QRStudio.state.options.width + '"') !== -1,
+           'want width="' + w.QRStudio.state.options.width + '"');
+        ok(key + '：SVG 含 path（真的有畫內容）', entry.data.indexOf('<path') !== -1);
+      });
+    }
+
+    // --- UPC-A ---
+    return checkFormat('upca',
+      ['03600029145\t__apptest__UPC-A 1', '01234567890\t__apptest__UPC-A 2'].join('\n'),
+      { modules: 95, quiet: { left: 9, right: 9 }, minViable: 113 }
+    ).then(function () {
+      eq('UPC-A：11 位輸入自動補檢查碼（編碼內容為 12 位）',
+         items()[0].symbol.text, '036000291452');
+      eq('UPC-A：已知 UPC 輸入（01234567890 → …905，檢查碼 5）',
+         items()[1].symbol.text, '012345678905');
+      // 有指定顯示文字時，卡片顯示的是顯示文字（不是編碼內容）——
+      // 顯示文字若留空，才會自動帶入補完檢查碼後的內容。
+      eq('UPC-A：有顯示文字時以顯示文字為主',
+         items()[0].displayText, '__apptest__UPC-A 1');
+      // 檢查碼錯誤的輸入必須變成錯誤卡片
+      seedInput('03600029145\tok\n036000291453\t壞檢查碼');
+      return waitFor(function () { return items().length === 2 && items()[1].error; }, 8000, 'UPC-A 錯誤案例');
+    }).then(function () {
+      ok('UPC-A：檢查碼錯誤的輸入被標記錯誤', /檢查碼/.test(items()[1].error), items()[1].error);
+      eq('UPC-A：錯誤卡片數 = 1', d.querySelectorAll('#outputGrid .card--error').length, 1);
+
+      // --- UPC-E ---
+      return checkFormat('upce',
+        ['01234565\t__apptest__UPC-E 1', '123456\t__apptest__UPC-E 2'].join('\n'),
+        { modules: 51, quiet: { left: 9, right: 7 }, minViable: 67 }
+      );
+    }).then(function () {
+      eq('UPC-E：切換後沒有殘留的錯誤卡片', d.querySelectorAll('#outputGrid .card--error').length, 0);
+      eq('UPC-E：8 位輸入原樣顯示（編碼內容）', items()[0].symbol.text, '01234565');
+      eq('UPC-E：6 位輸入自動補成 8 碼（編碼內容）', items()[1].symbol.text, '01234565');
+      seedInput('12345\ttoo short\n21234565\tbad system');
+      return waitFor(function () { return items().length === 2 && items()[1].error; }, 8000, 'UPC-E 錯誤案例');
+    }).then(function () {
+      ok('UPC-E：長度錯誤的輸入被標記錯誤', /6、7 或 8 位/.test(items()[0].error), items()[0].error);
+      ok('UPC-E：非法數字系統碼被標記錯誤', /數字系統/.test(items()[1].error), items()[1].error);
+
+      // --- Data Matrix ---
+      return checkFormat('datamatrix',
+        ['HUH*FL901\t__apptest__DM 1', '測試中文內容 😀\t__apptest__DM 2'].join('\n'),
+        { matrix: true, symbolFormat: 'datamatrix' }
+      );
+    }).then(function () {
+      eq('Data Matrix：正方形符號（cols === rows）',
+         items()[0].symbol.cols, items()[0].symbol.rows);
+      ok('Data Matrix：中繼資訊顯示格式與尺寸說明',
+         /Data Matrix/.test(d.getElementById('metaBadge').textContent) &&
+         /×/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+      ok('Data Matrix：錯誤卡片數為 0', d.querySelectorAll('#outputGrid .card--error').length === 0);
+
+      // --- PDF417 ---
+      return checkFormat('pdf417',
+        ['HUH*FL901\t__apptest__PDF417 1', 'SKU-2024-0001\t__apptest__PDF417 2'].join('\n'),
+        { matrix: true, symbolFormat: 'pdf417', keepAspect: true }
+      );
+    }).then(function () {
+      var sym = items()[0].symbol;
+      eq('PDF417：moduleCols = 17×cols + 69', sym.moduleCols, 17 * sym.cols + 69);
+      eq('PDF417：每列長度等於 moduleCols',
+         sym.matrix.every(function (row) { return row.length === sym.moduleCols; }), true);
+      eq('PDF417：每列左端為起始圖案 11111111010101000',
+         sym.matrix.every(function (row) { return row.slice(0, 17).join('') === '11111111010101000'; }), true);
+      eq('PDF417：每列右端為停止圖案 111111101000101001',
+         sym.matrix.every(function (row) { return row.slice(-18).join('') === '111111101000101001'; }), true);
+      ok('PDF417：中繼資訊顯示格式與自動保持比例',
+         /PDF417/.test(d.getElementById('metaBadge').textContent),
+         d.getElementById('metaBadge').textContent);
+
+      // --- 還原：切回 QR（並確認一維↔二維的尺寸預設又運作了一次）---
+      return clickFormat('qrcode');
+    }).then(function () {
+      eq('切回 QR 後尺寸回到二維預設', [opts().width, opts().height, opts().lockAspect], [300, 300, true]);
+      seedInput(['huh*FL901\t__apptest__back to QR'].join('\n'));
+      return waitFor(function () { return items().length === 1 && encodedCount() === 1; }, 8000, 'QR 還原');
+    }).then(function () {
+      ok('切回 QR 後仍能編碼', !!items()[0].qr);
+      ok('QR 項目沒有 1D symbol', !items()[0].symbol);
+    });
+  }
+
+  /**
+   * 沒有本機伺服器時（例如直接雙擊 Huh-BarCode.html 的 file:// 模式）的替代存檔路徑。
+   *
+   * 真實的 showDirectoryPicker 無法自動化（需要使用者手勢與系統對話框），
+   * 因此這裡注入一個**模擬的資料夾 handle**，驗證：
+   *   - persistFile 會走 File System Access 這條路，而不是退回瀏覽器下載
+   *   - 寫入的檔名與內容正確
+   *   - 同名檔案會自動變成 " (1)"
+   *   - 未設定時畫面會出現警示與「選擇存檔資料夾」按鈕
+   */
+  function stepFolderFallback() {
+    section('沒有本機伺服器時的存檔（File System Access 替代路徑）');
+
+    // --- 模擬的檔案系統 ---
+    function makeMockFile(store, name) {
+      return {
+        createWritable: function () {
+          return Promise.resolve({
+            write: function (blob) {
+              return blob.arrayBuffer().then(function (buf) { store[name] = new Uint8Array(buf); });
+            },
+            close: function () { return Promise.resolve(); }
+          });
+        }
+      };
+    }
+    function makeMockDir(dirName) {
+      var store = {};
+      return {
+        name: dirName,
+        store: store,
+        getFileHandle: function (n, opts) {
+          if (Object.prototype.hasOwnProperty.call(store, n)) {
+            return Promise.resolve(makeMockFile(store, n));
+          }
+          if (opts && opts.create) {
+            store[n] = new Uint8Array(0);
+            return Promise.resolve(makeMockFile(store, n));
+          }
+          var err = new Error('not found');
+          err.name = 'NotFoundError';
+          return Promise.reject(err);
+        }
+      };
+    }
+
+    var originalLocalSave = w.QRStudio.state.localSave;
+    var mock = makeMockDir('download');
+    var mock2 = makeMockDir('__apptest__chosen__');
+    var saved = null;
+
+    // --- 未設定任何直接存檔途徑時，畫面必須警示 ---
+    w.QRStudio.state.localSave = null;
+    w.QRStudio.state.dirHandle = null;
+    w.QRStudio.updateSaveTarget();
+
+    var warnEl = d.getElementById('saveTarget');
+    ok('未設定時顯示警示樣式', warnEl.classList.contains('save-target--warn'), warnEl.className);
+    ok('未設定時說明檔案不會進專案資料夾', /不會/.test(warnEl.textContent), warnEl.textContent);
+    ok('未設定時提示改用 啟動.bat', /啟動\.bat/.test(warnEl.textContent), warnEl.textContent);
+    eq('未設定時「選擇存檔資料夾」按鈕可見', d.getElementById('btnChooseFolder').hidden, false);
+    ok('此瀏覽器支援選擇資料夾', w.QRStudio.canPickFolder(), String(w.QRStudio.canPickFolder()));
+
+    // --- 指定資料夾後應直接寫入，不再走瀏覽器下載 ---
+    w.QRStudio.state.dirHandle = mock;
+    w.QRStudio.updateSaveTarget();
+    ok('設定後顯示為直接存檔', d.getElementById('saveTarget').classList.contains('save-target--ok'));
+    ok('設定後訊息含資料夾名稱', /download/.test(d.getElementById('saveTarget').textContent),
+       d.getElementById('saveTarget').textContent);
+
+    return Promise.resolve().then(function () {
+      // 前一個步驟結束時是 QR 模式，這裡要測一維條碼的寫檔，先切換格式
+      w.QRStudio.setFormat('ean13');
+      seedInput('590123412345\t__apptest__資料夾');
+      return waitFor(function () { return items().length === 1 && symbolCount1D() === 1; }, 8000, '編碼完成');
+    }).then(function () {
+      w.QRStudio.state.lastSaved = null;
+      w.QRStudio.downloadAll();
+      return waitFor(function () { return !!w.QRStudio.state.lastSaved; }, 15000, '寫入模擬資料夾');
+    }).then(function () {
+      saved = w.QRStudio.state.lastSaved;
+      ok('有寫入檔案', !!saved, JSON.stringify(saved));
+      ok('不是走瀏覽器下載的退路', !saved.fallback, JSON.stringify(saved));
+      ok('檔名為 .png', /\.png$/.test(saved.name), saved.name);
+
+      var names = Object.keys(mock.store);
+      eq('模擬資料夾內有 1 個檔案', names.length, 1);
+      var bytes = mock.store[names[0]];
+      var size = pngSize(bytes);
+      eq('寫入的內容是合法 PNG 且寬度正確', size.width, w.QRStudio.state.options.width);
+      ok('檔案不是空的', bytes.length > 200, bytes.length + ' bytes');
+
+      // --- 同名檔案應自動變成 " (1)" ---
+      w.QRStudio.state.lastSaved = null;
+      w.QRStudio.downloadAll();
+      return waitFor(function () { return !!w.QRStudio.state.lastSaved; }, 15000, '第二次寫入');
+    }).then(function () {
+      var names = Object.keys(mock.store);
+      eq('同名檔案會另存為 (1)，不會覆蓋', names.length, 2);
+      // 不要用排序後的索引判斷：空白字元排在句點之前，
+      // "name (1).png" 會排在 "name.png" 前面。改成檢查集合內容。
+      ok('兩個檔名一個是原名、一個帶 " (1)"',
+         names.some(function (n) { return / \(1\)\.png$/.test(n); }) &&
+         names.some(function (n) { return n.indexOf(' (1)') === -1 && /\.png$/.test(n); }),
+         names.join(' | '));
+
+      // --- 本機伺服器模式（啟動.bat）下也要能「變更…」到別的資料夾 ---
+      // 這是新增的行為：以前有伺服器時會把按鈕藏起來，等於使用者無法改路徑。
+      var serverLike = { downloadDir: 'C:\\__apptest__\\Downloads', app: 'test' };
+      w.QRStudio.state.localSave = serverLike;
+      w.QRStudio.state.dirHandle = null;
+      w.QRStudio.updateSaveTarget();
+
+      ok('有伺服器時仍顯示目前路徑', /__apptest__/.test(d.getElementById('saveTarget').textContent),
+         d.getElementById('saveTarget').textContent);
+      ok('有伺服器時仍標示為直接存檔', d.getElementById('saveTarget').classList.contains('save-target--ok'));
+      eq('有伺服器時「變更…」按鈕可見', d.getElementById('btnChooseFolder').hidden, false);
+      ok('有伺服器時「變更…」按鈕文字正確',
+         /變更/.test(d.getElementById('btnChooseFolder').textContent),
+         d.getElementById('btnChooseFolder').textContent.trim());
+      eq('尚未自選資料夾時沒有「回復預設」按鈕', d.getElementById('btnResetFolder').hidden, true);
+
+      // 同時有伺服器與自選資料夾時，**自選資料夾優先**（使用者是明確要換位置）
+      w.QRStudio.state.dirHandle = mock2;
+      w.QRStudio.updateSaveTarget();
+      ok('自選後顯示的是自選資料夾', /__apptest__chosen__/.test(d.getElementById('saveTarget').textContent),
+         d.getElementById('saveTarget').textContent);
+      eq('自選後出現「回復預設」按鈕', d.getElementById('btnResetFolder').hidden, false);
+
+      w.QRStudio.state.lastSaved = null;
+      w.QRStudio.downloadAll();
+      return waitFor(function () { return !!w.QRStudio.state.lastSaved; }, 15000, '寫入自選資料夾');
+    }).then(function () {
+      var chosen = w.QRStudio.state.lastSaved;
+      ok('自選資料夾優先於伺服器：檔案寫進自選資料夾',
+         chosen && /__apptest__chosen__/.test(chosen.path || ''), JSON.stringify(chosen));
+      eq('自選資料夾內確實有 1 個檔案', Object.keys(mock2.store).length, 1);
+
+      // --- 按「回復預設存檔位置」應該清掉自選資料夾、退回伺服器路徑 ---
+      d.getElementById('btnResetFolder').click();
+      return sleep(60);
+    }).then(function () {
+      eq('回復預設後 dirHandle 已清除', w.QRStudio.state.dirHandle, null);
+      ok('回復預設後顯示伺服器路徑', /__apptest__/.test(d.getElementById('saveTarget').textContent),
+         d.getElementById('saveTarget').textContent);
+      eq('回復預設後隱藏「回復預設」按鈕', d.getElementById('btnResetFolder').hidden, true);
+      eq('回復預設後「變更…」按鈕仍在', d.getElementById('btnChooseFolder').hidden, false);
+
+      // --- 還原狀態，避免影響後續步驟 ---
+      w.QRStudio.state.dirHandle = null;
+      w.QRStudio.state.localSave = originalLocalSave;
+      w.QRStudio.updateSaveTarget();
+      eq('已還原本機伺服器的存檔設定', !!w.QRStudio.state.localSave, true);
+    });
+  }
+
+  function stepPrintPersistClear() {
+    section('列印路徑、持久化與清除');
+
+    w.QRStudio.drawAllCards();
+    var all = cards().filter(function (c) { return !c.classList.contains('card--error'); });
+    var drawn = all.filter(function (c) {
+      var cv = c.querySelector('canvas');
+      return cv && cv.width > 20;
+    });
+    eq('drawAllCards 後每張卡片都已繪製', drawn.length, all.length);
+
+    // 先明確把狀態設成「QR Code + 寬度 480 + 容錯 H」再驗證持久化。
+    // 前面的步驟會切換格式，而切換格式種類時會自動套用該種類的預設尺寸
+    // （本次新增的行為），所以持久化測試不能假設前面留下的狀態。
+    var qrBtn = d.querySelector('.fmt[data-format="qrcode"]');
+    if (qrBtn) qrBtn.click();
+    setOption('optWidth', '480');
+    d.getElementById('optEc').value = 'H';
+    d.getElementById('optEc').dispatchEvent(new Event('change', { bubbles: true }));
+
+    return waitFor(function () {
+      return w.QRStudio.state.format === 'qrcode' && opts().width === 480 && opts().ec === 'H';
+    }, 8000, '準備持久化測試的狀態（QR + 寬 480 + 容錯 H）').then(function () {
+      return sleep(700);
+    }).then(function () {
+      var raw = w.localStorage.getItem('qrcode-studio:v1');
+      ok('已寫入 localStorage', !!raw);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        eq('儲存格式含版本號', saved.version, 1);
+        eq('儲存內容含寬度 480', saved.options.width, 480);
+        eq('儲存內容含容錯等級 H', saved.options.ec, 'H');
+      }
+
+      // 損壞／過舊的存檔必須被安全清洗
+      var merged = w.QRStudio.mergeOptions({
+        width: 99999, ec: 'X', fg: 'not-a-color', marginMode: 'weird', unknownKey: 1
+      });
+      eq('mergeOptions 夾住超界寬度', merged.width, 4000);
+      eq('mergeOptions 修正無效容錯等級', merged.ec, 'M');
+      eq('mergeOptions 修正無效顏色', merged.fg, '#000000');
+      eq('mergeOptions 修正無效邊距模式', merged.marginMode, 'modules');
+      eq('mergeOptions 不引入未知欄位', merged.unknownKey, undefined);
+      eq('mergeOptions 保留合法欄位', w.QRStudio.mergeOptions({ width: 250 }).width, 250);
+
+      d.getElementById('btnClear').click();
+      return waitFor(function () { return items().length === 0; }, 4000, '清除完成');
+    }).then(function () {
+      eq('清除後項目數 = 0', items().length, 0);
+      eq('清除後輸入框為空', d.getElementById('input').value, '');
+      eq('清除後空狀態可見', d.getElementById('emptyState').hidden, false);
+      eq('清除後卡片數 = 0', cards().length, 0);
+      eq('清除後計數徽章 = 0', d.getElementById('countBadge').textContent, '0');
+    });
+  }
+
+  function run() {
+    return Promise.resolve()
+      .then(stepBoot)
+      .then(stepInputEncodeDraw)
+      .then(stepOverflow)
+      .then(stepCsvImport)
+      .then(stepOptions)
+      .then(stepDownload)
+      .then(stepBarcode1D)
+      .then(stepSizePresets)
+      .then(stepNewFormats)
+      .then(stepDownloadAllPath)
+      .then(stepLocalSave)
+      .then(stepFolderFallback)
+      .then(stepPrintPersistClear);
+  }
+
+  /* ---------------- 啟動 ---------------- */
+  // 父頁與 iframe 同源，因此可在載入前先清除舊存檔，確保從乾淨狀態開始
+  try { localStorage.removeItem('qrcode-studio:v1'); } catch (e) { /* 忽略 */ }
+
+  frame.addEventListener('load', function () {
+    w = frame.contentWindow;
+    d = frame.contentDocument;
+
+    if (!w || !w.QRStudio) {
+      lines.push('[FAIL] iframe 未載入應用程式（請確認是以 http:// 開啟本頁，而非 file://）');
+      fail++;
+      report();
+      return;
+    }
+
+    run().then(function () {
+      lines.push('');
+      lines.push('總測試數：' + (pass + fail) + ' 項');
+      lines.push('結果：' + pass + ' 通過 / ' + fail + ' 失敗');
+      report();
+    }).catch(function (err) {
+      fail++;
+      lines.push('[FAIL] 測試流程中斷：' + (err && err.message ? err.message : err));
+      lines.push('中斷前的總測試數：' + (pass + fail) + ' 項');
+      report();
+    });
+  }, { once: true });
+
+  frame.src = '../Huh-BarCode.html';
+})();
+</script>
+</body>
+</html>
