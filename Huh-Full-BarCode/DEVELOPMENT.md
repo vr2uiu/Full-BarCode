@@ -15,24 +15,21 @@
 
 | 項目 | 內容 |
 | --- | --- |
-| 對外顯示名稱 | **Huhtamaki HK (WMS-Barcode)**；副標題「批次條碼產生器 (有問題聯絡 Wilson Ho - 62080195)」（HTML 的 `<title>` 仍是「批次二維碼產生器」） |
+| 對外顯示名稱 | **-------- HK (WMS-Barcode)**；副標題「批次條碼產生器 (有問題聯絡 vr2uiu@gmail.com)」（HTML 的 `<title>` 仍是「批次二維碼產生器」） |
 | 一句話 | 純前端的**批次條碼**產生器 |
-| 需求來源 | 使用者要求參考 [barcode-maker.com/Qrcode](https://barcode-maker.com/Qrcode) 做一個「可以產生二維碼的網站」；後續追加：① 新增 **Data Matrix / PDF417 / UPC-A / UPC-E** 四種格式 ② 切換格式時自動套用預設尺寸（一維 500×200、二維 300×300）③ **下載路徑必須正確設定**（存放於 `\Downloads\`，不存在時本地建立） |
+| 需求來源 | 使用者要求做一個「可以產生二維碼的網站」；後續追加：① 新增 **Data Matrix / PDF417 / UPC-A / UPC-E** 四種格式 ② 切換格式時自動套用預設尺寸（一維 500×200、二維 300×300）③ **下載路徑必須正確設定**（存放於 `\Downloads\`，不存在時本地建立） |
 | 明確需求 | ① 能用 **CSV 輸入** 要編碼的資料 ② 能**複製貼上**輸入 ③ 輸出條碼 ④ 可讓使用者**選擇高度與闊度** |
 | 使用者的額外約束 | 「如果需要下載插件請通知我」→ 因此**不得引入任何需要安裝的依賴**；介面使用**繁體中文** |
-| 目標使用者 | Huhtamaki-HK 倉庫（WMS）需要一次產生大量實體標籤／序號的人；資料通常來自 Excel，且**含中文** |
+| 目標使用者 | ---------- HK 倉庫（WMS）需要一次產生大量實體標籤／序號的人；資料通常來自 Excel，且**含中文** |
 | 已實作格式 | **QR Code**（`qrkit.js`）、**Data Matrix**（`datamatrix.js`）、**PDF417**（`pdf417.js`）、**UPC-A / UPC-E / EAN-13 / Code 128**（`barcode1d.js`）。左欄其餘格式（GS1-14、EAN-8、Aztec）保留版面但未啟用 |
 | 刻意縮減的範圍 | 左欄保留尚未實作格式的版面位置；未啟用者的縮圖是裝飾圖案，不是真編碼 |
-
-**品牌名稱是刻意的，請不要「順手改回」QR Code Studio。**
-顯示名稱與維修聯絡資訊出現在這些地方，改名時要一起改：
 
 | 位置 | 內容 |
 | --- | --- |
 | [`Huh-BarCode.html`](Huh-BarCode.html) `<title>` 與 `.topbar h1` | 產品名稱與副標題（含電話） |
 | [`Huh-BarCode.html`](Huh-BarCode.html) 說明對話框（`#dlgHelp`）最後一條 | 聯絡資訊 |
 | [`README.md`](README.md) 標題與開頭 | 對外文件 |
-| [`.topbar h1 span`](assets/css/styles.css) 的響應式規則 | **副標題內含維修電話，窄螢幕不可 `display:none`**；目前改為縮小字級並允許換行 |
+| [`.topbar h1 span`](assets/css/styles.css) 的響應式規則 | **副標題內含維修e-mail，窄螢幕不可 `display:none`**；目前改為縮小字級並允許換行 |
 
 > **主頁檔名是 `Huh-BarCode.html`（不是 `index.html`）。**
 > 專案曾經叫 `index.html`，改名後 `tools/serve.cjs`、`tools/run-browser-tests.cjs`
@@ -627,63 +624,5 @@ PDF417 另外驗證「保持長寬比、不撐滿 options.height、模組維持�
 
 ---
 
-## 9. 環境與協作備註
 
-### 版本控制
 
-本專案**隨附**一個 git repo（`main` 分支，基線提交為
-`baseline: QR Code 批次產生器`，之後有一次功能與文件提交）。
-
-> ⚠ 如果你手上的是一份**不含 `.git` 的複製**（例如別人只複製了檔案），
-> 那就沒有版控可言，`git status` 會直接失敗。這種情況下請先自行初始化：
-> `git init -b main && git add -A && git commit -m "import"`，
-> 否則後續改壞了無法回溯。
-
-若你需要修改作者資訊：
-
-```bash
-git config user.name "你的名字"
-git config user.email "你的信箱"
-```
-
-（目前是 repo 層級的佔位身分 `QR Code Studio Dev <dev@localhost>`，不是全域設定。）
-
-`tools/out/` 已列入 `.gitignore`（可重新產生的測試輸出）；
-文件用的截圖放在 `docs/screenshots/`，**有進版控**，並可用
-`node tools/run-browser-tests.cjs --shots docs/screenshots` 重新產生。
-
-### DSH 沙箱環境的注意事項
-
-如果你在 DSH（DeepSeek Harness）的沙箱內工作，會遇到這幾件事：
-
-1. **Chrome / Edge 無法在受限模式下啟動**。它需要建立具名管道（Mojo IPC），
-   受限模式會直接拒絕，症狀是
-   `FATAL:mojo\...platform_channel.cc Check failed: 存取被拒`。
-   瀏覽器測試必須在**不受限（danger-full-access）**模式下執行。
-2. **`tools/serve.cjs` 需要在背景持續執行**，而 `apptest.html` 因為跨 iframe 存取
-   同源限制，**必須以 `http://` 開啟**（`file://` 的 iframe 屬不透明來源）。
-   `Huh-BarCode.html` 本身則 `file://` 即可。
-3. **子行程可能無法寫入本專案資料夾**（`node` / `python` / `pwsh` 都會 `EPERM`）。
-   症狀是 `node tools/gen-testdata.cjs tools/out` 失敗，但 harness 自己的
-   檔案編輯工具卻寫得進去。根因是沙箱的寫入授權是以一個 capability SID
-   （`S-1-4-*`）的形式授予的，而這個資料夾在授權生效前就存在、沒有繼承到它。
-   變通方式（三選一）：
-   - 把輸出目錄改到可寫的位置：`node tools/gen-testdata.cjs <可寫路徑>`（**最簡單**）；
-   - 用 harness 的檔案工具寫入（不適用於需要由程式產生的檔案）；
-   - 用**不受限（danger-full-access）**模式執行該指令。
-   讀取不受影響。
-4. **`tools/serve.cjs` 的存檔位置在專案之外**（使用者的 Downloads）。
-   在受限模式下，寫到工作區以外一定會被拒絕；測試時請用
-   `--download-dir` 指到專案內的可寫目錄。
-
-### 本次專案歷程中修過的環境問題（供參考）
-
-- **工作區資料夾缺少 `WRITE_OWNER`**，導致沙箱完全無法在裡面執行任何指令
-  （連 `Get-ChildItem` 都失敗，錯誤訊息是
-  `SetNamedSecurityInfoW failed (Win32 5): grantWrite(...)`）。
-  已用 `diagnose-windows-sandbox-acl` 修復，並保留備份與還原指令於
-  `C:\DeepSeekHarness-Dev\dsh-acl-recovery\`。
-- **修好之後讀取恢復，但子行程寫入仍然 `EPERM`**（見上面第 3 點）。
-  這是同一個根因的另一半：沙箱的 capability SID 授權沒有傳到既有的子目錄，
-  而那個授權只有沙箱自己能在工作階段開始時建立。
-  因此本專案的所有驗證指令在需要寫檔時，都是以不受限模式執行。
