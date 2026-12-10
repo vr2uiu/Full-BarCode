@@ -7,7 +7,7 @@ set "DL=%USERPROFILE%\Downloads"
 if "%USERPROFILE%"=="" set "DL=%~dp0Downloads"
 
 echo ============================================================
-echo   Huhtamaki HK (WMS-Barcode) - Barcode Generator
+echo   --------- HK (WMS-Barcode) - Barcode Generator
 echo ============================================================
 echo.
 
