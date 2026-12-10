@@ -1,5 +1,4 @@
-開發交接總結防於以下路徑: (all info there, for agent continuous dev)
-C:\Users\user\Documents\deepseek-harness\Auto-Project\Huh-Full-BarCode\docs\sessions\
+開發交接總結防於以下路徑: 
 Huh-BarCode-開發交接總結.md
 
 the source info came from below 3 important files: (suggest agent also need to read them)
